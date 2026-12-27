@@ -888,25 +888,127 @@ function insideLine(lab, w, id, x0, y0, x1, y1, pad) {
 }
 const TRAVEL_MAX_IN = 250;   // longest hidden travel inside a shape: 25 mm
 
+// A route from (x0,y0) to (x1,y1) that stays on the shape, found on a coarse grid and pulled straight where it can be.
+// Stitches along it are hidden under the fill. Returns [[x,y],...] (without the start) or null when there is no route
+// shorter than `limit` (then the needle has to jump).
+function shapePath(lab, w, id, x0, y0, x1, y1, limit) {
+  const h = (lab.length / w) | 0, g = 4, pad = Math.ceil(limit / 2);
+  x0 = Math.round(x0); y0 = Math.round(y0); x1 = Math.round(x1); y1 = Math.round(y1);
+  const minX = Math.max(0, Math.min(x0, x1) - pad), maxX = Math.min(w - 1, Math.max(x0, x1) + pad);
+  const minY = Math.max(0, Math.min(y0, y1) - pad), maxY = Math.min(h - 1, Math.max(y0, y1) + pad);
+  const gw = Math.ceil((maxX - minX + 1) / g), gh = Math.ceil((maxY - minY + 1) / g);
+  const ok = (cx, cy) => {
+    if (cx < 0 || cy < 0 || cx >= gw || cy >= gh) return false;
+    const x = Math.min(maxX, minX + cx * g + (g >> 1)), y = Math.min(maxY, minY + cy * g + (g >> 1));
+    return lab[y * w + x] === id;
+  };
+  const snap = (x, y) => {
+    const cx = Math.floor((x - minX) / g), cy = Math.floor((y - minY) / g);
+    for (let r = 0; r <= 3; r++) for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++)
+      if (Math.max(Math.abs(dx), Math.abs(dy)) === r && ok(cx + dx, cy + dy)) return (cy + dy) * gw + cx + dx;
+    return -1;
+  };
+  const s0 = snap(x0, y0), s1 = snap(x1, y1);
+  if (s0 < 0 || s1 < 0) return null;
+  const prev = new Int32Array(gw * gh).fill(-2), q = new Int32Array(gw * gh); let qh = 0, qt = 0;
+  prev[s0] = -1; q[qt++] = s0;
+  const maxCells = Math.ceil(limit / g) + 6, depth = new Int16Array(gw * gh);
+  while (qh < qt && prev[s1] === -2) {
+    const cur = q[qh++], cx = cur % gw, cy = (cur / gw) | 0;
+    if (depth[cur] > maxCells) continue;
+    for (let k = 0; k < 8; k++) {
+      const nx = cx + D8[k][0], ny = cy + D8[k][1];
+      if (!ok(nx, ny)) continue;
+      const ni = ny * gw + nx; if (prev[ni] !== -2) continue;
+      prev[ni] = cur; depth[ni] = depth[cur] + 1; q[qt++] = ni;
+    }
+  }
+  if (prev[s1] === -2) return null;
+  const cells = []; for (let c = s1; c !== -1; c = prev[c]) cells.push(c);
+  cells.reverse();
+  let pts = [[x0, y0]];
+  for (const c of cells.slice(1, -1)) pts.push([minX + (c % gw) * g + (g >> 1), minY + ((c / gw) | 0) * g + (g >> 1)]);
+  pts.push([x1, y1]);
+  const out = [pts[0]]; let i = 0;                         // pull the route straight wherever the shape allows
+  while (i < pts.length - 1) {
+    let j = pts.length - 1;
+    while (j > i + 1 && !insideLine(lab, w, id, pts[i][0], pts[i][1], pts[j][0], pts[j][1], 2)) j--;
+    out.push(pts[j]); i = j;
+  }
+  let len = 0; for (let k = 1; k < out.length; k++) len += Math.hypot(out[k][0] - out[k - 1][0], out[k][1] - out[k - 1][1]);
+  return len <= limit ? out.slice(1) : null;
+}
+const TRAVEL_MAX_PATH = 400;   // longest hidden route around a hole or notch: 40 mm
+
 // ext lengthens each row at both ends (pull compensation); a negative value shortens it (underlay stays inside the shape)
 function fillStitches(lab, w, c, spacing, ext) {
-  const out = []; let cur = null, dir = 1; ext = ext || 0;
+  const out = []; ext = ext || 0;
+  // 1. the runs of every row
+  const rows = [];
   for (let yy = c.minY; yy <= c.maxY; yy += spacing) {
     const y = Math.round(yy), runs = []; let x = c.minX;
     while (x <= c.maxX) {
-      if (lab[y * w + x] === c.id) { const a = x; while (x <= c.maxX && lab[y * w + x] === c.id) x++; if (x - 1 - a >= MIN_RUN) runs.push([a - ext, x - 1 + ext]); }
+      if (lab[y * w + x] === c.id) { const a = x; while (x <= c.maxX && lab[y * w + x] === c.id) x++; if (x - 1 - a >= MIN_RUN) runs.push({ a, b: x - 1 }); }
       else x++;
     }
-    const rr = dir < 0 ? runs.slice().reverse().map(r => [r[1], r[0]]) : runs;
-    for (const [a, b] of rr) {
-      if (Math.abs(b - a) < 2) continue;
-      const gap = cur ? Math.hypot(a - cur[0], yy - cur[1]) : 0;
-      if (!cur || (gap > JUMP_GAP && !(PLAN_TRAVEL && gap <= TRAVEL_MAX_IN && insideLine(lab, w, c.id, cur[0], cur[1], a, y, ext)))) out.push({ x: a, y: yy, c: "J" });
-      else for (const p of splitLine(cur, [a, yy], FILL_STITCH)) out.push({ x: p[0], y: p[1], c: "S" });
-      for (const p of splitLine([a, yy], [b, yy], FILL_STITCH)) out.push({ x: p[0], y: p[1], c: "S" });
-      cur = [b, yy];
+    rows.push({ yy, y, runs });
+  }
+  // 2. strips: chains of runs in consecutive rows that overlap. A hole or notch splits a strip in two, so each side is
+  //    sewn on its own instead of crossing the empty space on every row.
+  const strips = []; let active = [];
+  rows.forEach((row, ri) => {
+    const used = new Set(), next = [];
+    for (const r of row.runs) {
+      let best = null, bo = 0;
+      for (const st of active) {
+        if (used.has(st)) continue;
+        const l = st.runs[st.runs.length - 1], ov = Math.min(r.b, l.b) - Math.max(r.a, l.a);
+        if (ov > bo) { bo = ov; best = st; }
+      }
+      r.ri = ri;
+      if (best) { best.runs.push(r); used.add(best); next.push(best); }
+      else { const st = { runs: [r] }; strips.push(st); used.add(st); next.push(st); }
     }
-    if (rr.length) dir = -dir;
+    active = next;
+  });
+  // 3. sew the strips, nearest first, each from whichever end is closer
+  let cur = null;
+  const sewTo = (a, yy, y) => {
+    if (!cur) { out.push({ x: a, y: yy, c: "J" }); return; }
+    const gap = Math.hypot(a - cur[0], yy - cur[1]);
+    if (gap <= JUMP_GAP) { for (const p of splitLine(cur, [a, yy], FILL_STITCH)) out.push({ x: p[0], y: p[1], c: "S" }); return; }
+    if (PLAN_TRAVEL) {
+      if (gap <= TRAVEL_MAX_IN && insideLine(lab, w, c.id, cur[0], cur[1], a, y, ext)) { for (const p of splitLine(cur, [a, yy], FILL_STITCH)) out.push({ x: p[0], y: p[1], c: "S" }); return; }
+      const route = shapePath(lab, w, c.id, cur[0], cur[1], a, y, TRAVEL_MAX_PATH);
+      if (route) {
+        let at = cur; route.push([a, yy]);
+        for (const pt of route) { for (const p of splitLine(at, pt, FILL_STITCH)) out.push({ x: p[0], y: p[1], c: "S" }); at = pt; }
+        return;
+      }
+    }
+    out.push({ x: a, y: yy, c: "J" });
+  };
+  const left = strips.slice();
+  while (left.length) {
+    let bi = 0, bRev = false, bFlip = false, bd = Infinity;
+    if (!cur) { bi = 0; }
+    else for (let i = 0; i < left.length; i++) {
+      const rs = left[i].runs, f = rs[0], l = rs[rs.length - 1], fy = rows[f.ri].yy, ly = rows[l.ri].yy;
+      for (const [rev, flip, px, py] of [[false, false, f.a, fy], [false, true, f.b, fy], [true, false, l.a, ly], [true, true, l.b, ly]]) {
+        const d = Math.hypot(px - cur[0], py - cur[1]);
+        if (d < bd) { bd = d; bi = i; bRev = rev; bFlip = flip; }
+      }
+    }
+    const st = left.splice(bi, 1)[0], seq = bRev ? st.runs.slice().reverse() : st.runs;
+    let dir = bFlip ? -1 : 1;
+    for (const r of seq) {
+      const yy = rows[r.ri].yy, y = rows[r.ri].y, a = r.a - ext, b = r.b + ext;
+      if (Math.abs(b - a) < 2) continue;
+      const from = dir > 0 ? a : b, to = dir > 0 ? b : a;
+      sewTo(from, yy, y);
+      for (const p of splitLine([from, yy], [to, yy], FILL_STITCH)) out.push({ x: p[0], y: p[1], c: "S" });
+      cur = [to, yy]; dir = -dir;
+    }
   }
   return out;
 }
@@ -996,6 +1098,15 @@ function chainPass(out, pass, lab, w, id, pad) {
     if (d <= TRAVEL_MAX_IN && insideLine(lab, w, id, last.x, last.y, first.x, first.y, pad)) {
       pass = pass.slice(); pass[0] = { x: first.x, y: first.y, c: "S" };
       out = out.concat(splitLine([last.x, last.y], [first.x, first.y], FILL_STITCH).slice(0, -1).map(q => ({ x: q[0], y: q[1], c: "S" })));
+    } else {
+      const route = shapePath(lab, w, id, last.x, last.y, first.x, first.y, TRAVEL_MAX_PATH);
+      if (route) {
+        pass = pass.slice(); pass[0] = { x: first.x, y: first.y, c: "S" };
+        let at = [last.x, last.y]; const add = [];
+        for (const pt of route.slice(0, -1)) { for (const q of splitLine(at, pt, FILL_STITCH)) add.push({ x: q[0], y: q[1], c: "S" }); at = pt; }
+        for (const q of splitLine(at, [first.x, first.y], FILL_STITCH).slice(0, -1)) add.push({ x: q[0], y: q[1], c: "S" });
+        out = out.concat(add);
+      }
     }
   }
   return out.concat(pass);
