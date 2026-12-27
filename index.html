@@ -110,6 +110,13 @@
   .layers { display: grid; max-width: 100%; width: 100%; }
   .layers canvas { grid-area: 1 / 1; display: block; max-width: 100%; max-height: 56vh; width: auto; height: auto; margin: auto; }
   .layers { cursor: pointer; }
+  #stage { touch-action: pan-x pan-y; }
+  #stage.held { touch-action: none; }
+  .ztools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .ztools .btn { min-height: 44px; min-width: 44px; padding-inline: 10px; }
+  .ztools #vsplit { flex: 1; }
+  .zhint { margin: 4px 0 0; }
+  .zhint:empty { display: none; }
   .badge { display: inline-block; border-radius: 99px; padding: 2px 10px; font-size: 0.85rem; font-weight: 700; }
   .badge.ok { background: #dcf1e6; color: #146141; }
   .badge.bad { background: #fde1de; color: #9b2a21; }
@@ -589,6 +596,16 @@
             <canvas id="mark" width="10" height="10" aria-hidden="true" style="pointer-events:none"></canvas>
           </div>
         </div>
+        <div id="ztools">
+          <div class="ztools">
+            <button class="btn small" id="zout" type="button" aria-label="Zoom out">&minus;</button>
+            <button class="btn small" id="zin" type="button" aria-label="Zoom in">+</button>
+            <button class="btn small" id="zfit" type="button">Fit</button>
+            <button class="btn small" id="vsplit" type="button" aria-pressed="false">Separate a detail</button>
+            <button class="btn small" id="vunsplit" type="button" hidden>Undo</button>
+          </div>
+          <p class="hint zhint" id="vsplithint" aria-live="polite"></p>
+        </div>
       </div>
       <div id="vidtrans" hidden>
         <div class="vctl">
@@ -645,6 +662,8 @@
         <summary><span class="num">6</span>Adjust shapes (optional)</summary>
         <div class="stepbody">
         <p class="hint" id="objhint">Click a shape in the preview to choose how it is stitched. You can change its stitch type, add a border, make it an outline, or skip it.</p>
+        <div class="btns"><button class="btn small" id="osplit" type="button" aria-pressed="false">Separate a detail</button><button class="btn small" id="ounsplit" type="button" hidden>Undo last separation</button></div>
+        <p class="hint" id="splithint" aria-live="polite"></p>
         <div class="objform" id="objform" hidden>
           <div class="objhead"><span class="chip" id="objchip"></span><span id="objname"></span></div>
           <p class="hint" id="objinfo"></p>
@@ -774,11 +793,12 @@ const LINE_MAX = 100;
 const STITCH_LABELS = { fill: "Fill", satin: "Satin", "satin-line": "Satin line (follows strokes)", run: "Run (outline only)", cross: "Cross-hatch", auto: "Auto (per shape)" };
 
 let darkLabel = -1;
-function quantize(rgba, w, h, k) {
+function quantize(rgba, w, h, k, keep = () => true) {
   const n = w * h;
   // pick the colours from flat areas only: edge pixels are blends (grey between black and white)
   // and would waste colours that small details like a nose or freckles need
   const flat = i => {
+    if (!keep(i)) return false;
     const x = i % w, y = (i / w) | 0; let m = 0;
     for (const j of [x > 1 ? i - 2 : i, x < w - 2 ? i + 2 : i, y > 1 ? i - 2 * w : i, y < h - 2 ? i + 2 * w : i]) {
       for (let c = 0; c < 3; c++) m = Math.max(m, Math.abs(rgba[i * 4 + c] - rgba[j * 4 + c]));
@@ -789,7 +809,7 @@ function quantize(rgba, w, h, k) {
   let cand = 0; for (let i = 0; i < n; i++) if (flat(i)) cand++;
   const step = Math.max(1, Math.floor(Math.max(cand, 1) / 20000)); let seen = 0;
   for (let i = 0; i < n; i++) if (flat(i) && (seen++ % step === 0)) sample.push([rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]]);
-  if (sample.length < 50) for (let i = 0; i < n; i += Math.max(1, Math.floor(n / 20000))) sample.push([rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]]);
+  if (sample.length < 50) for (let i = 0; i < n; i += Math.max(1, Math.floor(n / 20000))) if (keep(i)) sample.push([rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]]);
   const d2 = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
   // farthest-point start, so pure colors win over blended edge pixels
   const centers = [sample[0].slice()];
@@ -825,6 +845,24 @@ function quantize(rgba, w, h, k) {
   }
   darkLabel = bias < 1 ? dk : -1;
   return { labels, centers: centers.map(c => c.map(Math.round)) };
+}
+
+// Transparent pixels are background, never a colour: white art on a transparent image must survive. Colours are picked
+// from the opaque pixels only; `clear` is the extra label given to transparent ones (-1 for a fully opaque image).
+function quantizeAlpha(rgba, w, h, k) {
+  const n = w * h, px = new Uint8ClampedArray(rgba), opaque = [];
+  let soft = false;
+  for (let i = 0; i < n; i++) {
+    const a = px[i * 4 + 3];
+    if (a === 255) { opaque.push(i); continue; }
+    soft = true;
+    for (let c = 0; c < 3; c++) px[i * 4 + c] = a < 128 ? 255 : (px[i * 4 + c] * a + 255 * (255 - a)) / 255;
+    if (a >= 128) opaque.push(i);
+  }
+  if (!soft || opaque.length === n || !opaque.length) return Object.assign(quantize(px, w, h, k), { clear: -1 });
+  const q = quantize(px, w, h, k, a => rgba[a * 4 + 3] >= 128), clear = q.centers.length;
+  for (let i = 0; i < n; i++) if (rgba[i * 4 + 3] < 128) q.labels[i] = clear;
+  return Object.assign(q, { clear });
 }
 
 function backgroundLabel(labels, w, h, k) {
@@ -1549,10 +1587,10 @@ function hasHole(lab, w, c) {
   return holes >= 4;
 }
 
-function stitchesForComponent(lab, w, h, c, kind, angle, outline, spacing, outlineStyle, borderWidth, layers, isOutline) {
+function stitchesForComponent(lab, w, h, c, kind, angle, outline, spacing, outlineStyle, borderWidth, layers, isOutline, isStroke) {
   const ext = PULL_FILL / 2;
   if (kind === "auto") kind = classify(lab, w, c);
-  if (isOutline && (kind === "run" || kind === "satin-line") && isBlob(lab, w, c)) kind = "fill";
+  if (isOutline && !isStroke && (kind === "run" || kind === "satin-line") && isBlob(lab, w, c)) kind = "fill";
   // a ring or border set to plain satin would zigzag across its hole: follow the band instead
   if (kind === "satin" && (isOutline || hasHole(lab, w, c))) kind = "satin-line";
   let st = [];
@@ -1612,9 +1650,33 @@ function strokeWidths(m, w, h) {
   return { width: 2 * (sorted.length ? sorted[sorted.length >> 1] : 0), widest: 2 * mx };
 }
 
+const isDarkInk = c => !c || (0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]) < 70;
+
+// Cleaning up specks must not paint a narrow gap black: that welds neighbouring dark shapes together (a window to
+// the frame beside it). Pixels of a real light-coloured area go back to their own colour; pinholes stay filled.
+function keepGaps(masks, labels, w, h, centers, solid) {
+  if (!centers || !solid) return;
+  for (const [idx, m] of masks) {
+    if (isDarkInk(centers[idx])) continue;
+    const raw = new Uint8Array(w * h);
+    for (let i = 0; i < w * h; i++) if (labels[i] === idx && solid[i]) raw[i] = 1;
+    const { lab, comps } = components(raw, w, h);
+    for (const [other, dark] of masks) {
+      if (!isDarkInk(centers[other])) continue;
+      for (let i = 0; i < w * h; i++) if (dark[i] && lab[i] && comps[lab[i] - 1].area >= MIN_AREA) { dark[i] = 0; m[i] = 1; }
+    }
+  }
+}
+
+// a solid, stubby shape that stands alone in the outline colour (a window, an eye, a button) is a detail, not line work
+function isSolidDetail(c) {
+  const bw = c.maxX - c.minX + 1, bh = c.maxY - c.minY + 1;
+  return Math.min(bw, bh) >= 12 && Math.max(bw, bh) <= 3 * Math.min(bw, bh) && c.area >= 0.7 * bw * bh;
+}
+
 // Turn colour labels into stitchable objects: absorb anti-aliasing slivers, detect drawn borders as
 // outlines, and grow every other object underneath the outline so the fill is complete.
-function segmentObjects(labels, w, h, bg, ncolors, outlineMode, centers) {
+function segmentObjects(labels, w, h, bg, ncolors, outlineMode, centers, clear = -1, solid = null) {
   const n = w * h, masks = new Map();
   // the true background is the background colour connected to the picture edge; the same colour
   // inside the drawing (a white shirt, teeth, an eye highlight) is a shape to stitch
@@ -1639,7 +1701,7 @@ function segmentObjects(labels, w, h, bg, ncolors, outlineMode, centers) {
   const owner = new Int16Array(n).fill(-1);
   for (const [idx, m] of masks) for (let i = 0; i < n; i++) if (m[i]) owner[i] = idx;
   let left = [];
-  for (let i = 0; i < n; i++) if (!outside[i] && owner[i] < 0) left.push(i);
+  for (let i = 0; i < n; i++) if (!outside[i] && owner[i] < 0 && labels[i] !== clear) left.push(i);
   for (let r = 0; r < SLIVER_ROUNDS && left.length; r++) {
     const adds = [];
     for (const i of left) {
@@ -1656,6 +1718,8 @@ function segmentObjects(labels, w, h, bg, ncolors, outlineMode, centers) {
     left = left.filter(i => owner[i] < 0);
   }
 
+  keepGaps(masks, labels, w, h, centers, solid);
+
   const union = new Uint8Array(n);
   for (const m of masks.values()) for (let i = 0; i < n; i++) if (m[i]) union[i] = 1;
   const info = new Map(), outlineIds = new Set();
@@ -1666,7 +1730,7 @@ function segmentObjects(labels, w, h, bg, ncolors, outlineMode, centers) {
     const t = touch / Math.max(ring, 1);
     info.set(idx, { width: sw.width });
     // drawn outlines are line work in a dark ink; light or bright thin shapes (a collar, a nose) are fills
-    const c = centers && centers[idx], dark = !c || (0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]) < 70;
+    const dark = isDarkInk(centers && centers[idx]);
     if (outlineMode === "auto" && masks.size >= 2 && dark && (sw.widest <= OUTLINE_MAX || sw.width <= 30) && t >= OUTLINE_TOUCH) outlineIds.add(idx);
   }
 
@@ -1731,6 +1795,40 @@ function segmentObjects(labels, w, h, bg, ncolors, outlineMode, centers) {
   return { objs, tuck: k };
 }
 
+// A drawn stroke that is not an outline colour (a thin red line, a blue whisker): a running stitch up to 1 mm, satin as
+// wide as drawn up to 2.5 mm. Returns null for anything else, including dots.
+const THIN_RUN = 10, THIN_SATIN = 25;
+function thinKind(lab, w, c) {
+  const { m, bw, bh } = cropMask(lab, w, c), widest = strokeWidths(m, bw, bh).widest;
+  if (widest > THIN_SATIN || c.area < 4 * widest * widest) return null;
+  return widest <= THIN_RUN ? "run" : "satin-line";
+}
+
+// The parts of one colour layer as shapes. A loop the user drew around a detail (points as 0..1 of the picture) cuts
+// whatever an outline has inside it into shapes of their own.
+function insidePoly(x, y, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+function layerParts(mask, w, h, splits) {
+  const masks = [], rest = mask.slice();
+  for (const poly of splits) {
+    const cut = new Uint8Array(w * h); let area = 0;
+    for (let i = 0; i < w * h; i++) if (rest[i] && insidePoly((i % w + 0.5) / w, (((i / w) | 0) + 0.5) / h, poly)) { cut[i] = 1; area++; }
+    if (area < MIN_AREA) continue;
+    for (let i = 0; i < w * h; i++) if (cut[i]) rest[i] = 0;
+    masks.push([cut, true]);
+  }
+  masks.unshift([rest, false]);
+  const out = [];
+  for (const [m, detail] of masks) { const { lab, comps } = components(m, w, h); for (const c of comps) out.push({ lab, c, detail, user: detail }); }
+  return out;
+}
+
 // the user's manual settings for one shape, matched by where it is and what colour it is
 function findEdit(edits, nx, ny, rgb) {
   let best = null, bd = 0.035;
@@ -1787,42 +1885,56 @@ function hoopFit(design, w, h, hoopW, hoopH) {
   return { fits: overX <= 0 && overY <= 0, wmm: (x1 - x0) / 10, hmm: (y1 - y0) / 10, overX, overY };
 }
 
+// pixels that really are their thread colour, as opposed to the soft blend along an edge
+function solidPixels(rgba, labels, centers, clear) {
+  const solid = new Uint8Array(labels.length);
+  for (let i = 0; i < labels.length; i++) {
+    const c = centers[labels[i]];
+    if (c && labels[i] !== clear && rgba[i * 4 + 3] === 255 && Math.max(Math.abs(rgba[i * 4] - c[0]), Math.abs(rgba[i * 4 + 1] - c[1]), Math.abs(rgba[i * 4 + 2] - c[2])) <= 40) solid[i] = 1;
+  }
+  return solid;
+}
+
 // rgba is already scaled so that 1 pixel = 0.1 mm
 function buildDesign(rgba, w, h, opt) {
   const dens = 1 + (opt.densityPct || 0) / 100;                 // denser = rows and satin closer together
   PULL_SATIN = opt.pullSatin || 0; PULL_FILL = opt.pullFill || 0; UL_SATIN = opt.ulSatin || "none"; UL_FILL = opt.ulFill || "none";
   SATIN_SPACING = (opt.satinSpacing || 2.5) / dens; RUN_STITCH = opt.runLength || 20; RUN_PASSES = opt.runPasses || "single"; PLAN_TRAVEL = opt.pathPlan !== false;
   const k = opt.colors;
-  const { labels, centers } = quantize(rgba, w, h, k);
-  const bg = backgroundLabel(labels, w, h, centers.length);
-  const { objs, tuck } = segmentObjects(labels, w, h, bg, centers.length, opt.outlineMode || "auto", centers);
+  const { labels, centers, clear } = quantizeAlpha(rgba, w, h, k);
+  const bg = clear >= 0 ? clear : backgroundLabel(labels, w, h, centers.length);
+  const { objs, tuck } = segmentObjects(labels, w, h, bg, centers.length, opt.outlineMode || "auto", centers, clear, solidPixels(rgba, labels, centers, clear));
   const design = [], objects = [], pick = new Int32Array(w * h).fill(-1), edits = opt.objectEdits || [];
   let kcount = 0;   // threads of the normal order so far (a shape sewn later gets its own thread and does not shift the numbering)
   for (const L of objs) {
-    const { lab, comps } = components(L.mask, w, h);
     const rgb = centers[L.ci].slice();
     // a detected outline follows the Border settings: style (satin or running) and satin width
     const dflt = L.outline ? ((opt.outlineStyle === "satin" && L.width >= (opt.borderWidth ? 3 : OUTLINE_MIN_SATIN)) ? "satin-line" : "run") : (opt.stitch || "fill");
     const layerKind = (opt.overrides && opt.overrides[kcount + 1]) || dflt;
     // shapes of one colour are normally one thread; a shape marked "later" (1) or "last" (2) is split off into a thread of its own
     const grp = [0, 1, 2].map(() => ({ st: [], used: {}, mine: [], units: [] }));
-    for (const c of comps) {
+    for (const { lab, c, user } of layerParts(L.mask, w, h, L.outline ? opt.splits || [] : [])) {
       if (c.area < MIN_AREA) continue;
+      const detail = user || (L.outline && isSolidDetail(c));
+      const line = L.outline && !detail;   // a separated detail keeps its thread but is no longer treated as an outline
       const id = objects.length, ed = findEdit(edits, c.cx / w, c.cy / h, rgb);
-      const obj = { id, rgb, cx: c.cx / w, cy: c.cy / h, area: c.area, outline: L.outline, kind: layerKind, thread: 0, stitches: 0 };
+      const obj = { id, rgb, cx: c.cx / w, cy: c.cy / h, area: c.area, outline: line, detail, kind: detail ? "auto" : layerKind, thread: 0, stitches: 0 };
       const G = grp[ed && ed.later ? Math.min(2, ed.later) : 0]; obj.later = grp.indexOf(G);
       objects.push(obj); G.mine.push(obj);
       for (let y = c.minY; y <= c.maxY; y++) for (let x = c.minX; x <= c.maxX; x++) if (lab[y * w + x] === c.id) pick[y * w + x] = id;
-      let kind = layerKind, angle = opt.angle || 0, border = !!opt.outline && !L.tucked, style = opt.outlineStyle || "run";
+      let kind = detail ? "auto" : layerKind, angle = opt.angle || 0, border = !detail && !!opt.outline && !L.tucked, style = opt.outlineStyle || "run";
       if (ed) {
-        if (L.outline && ed.border && ed.border !== "none" && !ed.type && !(opt.overrides && opt.overrides[kcount + 1])) kind = ed.border === "satin" ? "satin-line" : "run";
+        if (line && ed.border && ed.border !== "none" && !ed.type && !(opt.overrides && opt.overrides[kcount + 1])) kind = ed.border === "satin" ? "satin-line" : "run";
         if (ed.type) kind = ed.type;
         if (ed.angle != null) angle = ed.angle;
         if (ed.border === "none") border = false; else if (ed.border) { border = true; style = ed.border; }
       }
+      const chosen = (ed && (ed.type || ed.border)) || (opt.overrides && opt.overrides[kcount + 1]);
+      const thin = !chosen && !line && kind === "fill" && !opt.borderWidth ? thinKind(lab, w, c) : null;
+      if (thin) { kind = thin === "satin-line" && style !== "satin" ? "run" : thin; border = false; }
       if (kind === "skip") { obj.kind = "skip"; continue; }
       // a fill that already has a satin outline on top needs no border of its own
-      const r = stitchesForComponent(lab, w, h, c, kind, angle, border, opt.spacing / dens, style, opt.borderWidth || 0, opt.fillLayers || 1, L.outline);
+      const r = stitchesForComponent(lab, w, h, c, kind, angle, border, opt.spacing / dens, style, opt.borderWidth || 0, opt.fillLayers || 1, line || !!thin, !!thin);
       obj.kind = r.kind; obj.stitches = r.st.filter(p => p.c === "S").length;
       G.st = G.st.concat(r.st); G.used[r.kind] = (G.used[r.kind] || 0) + 1;
       // one shape's stitches: the path planner may reorder these, and may sew one backwards when that is safe (not a fill with a border on top)
@@ -1883,7 +1995,7 @@ function buildTestPatch(base, kind) {
   const K = PATCH_KINDS[kind]; if (!K) throw new Error("unknown test patch");
   const rgba = patchCellRgba(), { w: W, h: H } = patchSize(), merged = [], byKey = new Map(), labels = [];
   K.cells.forEach((v, i) => {
-    const o = { ...base, colors: 2, outline: false, outlineMode: "off", stitch: "auto", overrides: {}, objectEdits: [], order: null, spacing: base.spacing };
+    const o = { ...base, colors: 2, outline: false, outlineMode: "off", stitch: "auto", overrides: {}, objectEdits: [], splits: [], order: null, spacing: base.spacing };
     K.set(o, v); labels.push(K.label(v));
     const d = buildDesign(rgba, PATCH_CELL, PATCH_CELL, o);
     const dx = (i % PATCH_COLS) * (PATCH_CELL + PATCH_GAP), dy = Math.floor(i / PATCH_COLS) * (PATCH_CELL + PATCH_GAP);
@@ -2191,7 +2303,7 @@ const zipOne = (name, data) => zipFiles([{ name, data }]);
 <script id="page">
 // ---------- page: wiring the controls to the core ----------
 const $ = id => document.getElementById(id);
-let patchKind = null, patchPrevName = "flower", patchPrevText = "", src = null, srcName = "flower", design = null, fabric = "#ffffff", timer = null, downloads = null, overrides = {}, threadOrder = [], objectEdits = [], selSig = null, selId = -1;
+let patchKind = null, patchPrevName = "flower", patchPrevText = "", src = null, srcName = "flower", design = null, fabric = "#ffffff", timer = null, downloads = null, overrides = {}, threadOrder = [], objectEdits = [], selSig = null, selId = -1, splits = [], loop = null, splitting = false;
 
 function makeSample() {
   const c = document.createElement("canvas"); c.width = c.height = 600;
@@ -2266,12 +2378,11 @@ function convert() {
   const w = Math.max(8, Math.round(src.width * scale)), h = Math.max(8, Math.round(src.height * scale));
   const c = document.createElement("canvas"); c.width = w; c.height = h;
   const g = c.getContext("2d", { willReadFrequently: true });
-  g.fillStyle = "#fff"; g.fillRect(0, 0, w, h);
   g.imageSmoothingQuality = "high"; g.drawImage(src, 0, 0, w, h);
   const px = g.getImageData(0, 0, w, h).data;
   clearCheck();
   try {
-    const opts = { colors, spacing, outline, stitch, angle, overrides, order: threadOrder, outlineStyle, borderWidth, fillLayers, satinSpacing, runLength, runPasses, pullSatin: +$("pullsat").value, pullFill: +$("pullfill").value, densityPct: +$("densadj").value, ulSatin: $("ulsat").value, ulFill: $("ulfill").value, knockdown: $("knock").checked, pathPlan: $("pplan").checked, travelMax: +$("ptravel").value, outlineMode, objectEdits  };
+    const opts = { colors, spacing, outline, stitch, angle, overrides, order: threadOrder, outlineStyle, borderWidth, fillLayers, satinSpacing, runLength, runPasses, pullSatin: +$("pullsat").value, pullFill: +$("pullfill").value, densityPct: +$("densadj").value, ulSatin: $("ulsat").value, ulFill: $("ulfill").value, knockdown: $("knock").checked, pathPlan: $("pplan").checked, travelMax: +$("ptravel").value, outlineMode, splits, objectEdits  };
     design = patchKind ? buildTestPatch(opts, patchKind) : buildDesign(px, w, h, opts);
     if (patchKind) { design.patchSrc = patchCanvas(design); }
   } catch (e) { design = null; setStatus("Something went wrong converting this image."); }
@@ -2574,7 +2685,90 @@ function editSelected(patch) {
   schedule();
 }
 
+// ----- zoom and move the picture; the buttons stay put underneath it -----
+const zoom = { s: 1, x: 0, y: 0 }, ZMAX = 8, touches = new Map();
+let gesture = null, dragged = false;
+function holdStage() {   // while zoomed or drawing, a finger on the picture moves the picture, not the page
+  $("stage").classList.toggle("held", zoom.s > 1 || splitting);
+  document.querySelector(".layers").style.touchAction = zoom.s > 1 || splitting ? "none" : "";
+}
+function applyZoom() {
+  const box = document.querySelector(".layers"), mx = box.offsetWidth * (zoom.s - 1) / 2, my = box.offsetHeight * (zoom.s - 1) / 2;
+  zoom.x = Math.max(-mx, Math.min(mx, zoom.x)); zoom.y = Math.max(-my, Math.min(my, zoom.y));
+  box.style.transform = zoom.s > 1 ? `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.s})` : "";
+  holdStage();
+}
+const fromCentre = (x, y) => { const r = $("stage").getBoundingClientRect(); return [x - r.left - r.width / 2, y - r.top - r.height / 2]; };
+function zoomTo(s, x = 0, y = 0) {   // (x, y) from the middle of the picture box stays where it is
+  const n = Math.max(1, Math.min(ZMAX, s));
+  zoom.x = x - (x - zoom.x) * n / zoom.s; zoom.y = y - (y - zoom.y) * n / zoom.s; zoom.s = n;
+  applyZoom();
+}
+function fitZoom() { zoom.s = 1; zoom.x = zoom.y = 0; applyZoom(); }
+function pinch() { const [a, b] = [...touches.values()]; return { d: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, c: fromCentre((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) }; }
+{
+  const stage = $("stage");
+  stage.addEventListener("pointerdown", e => {
+    if (!touches.size) dragged = false;
+    touches.set(e.pointerId, [e.clientX, e.clientY]);
+    if (touches.size === 2) { gesture = pinch(); dragged = true; if (loop) { loop = null; drawSelection(); } }
+  });
+  stage.addEventListener("pointermove", e => {
+    const last = touches.get(e.pointerId); if (!last) return;
+    touches.set(e.pointerId, [e.clientX, e.clientY]);
+    if (gesture && touches.size === 2) {
+      const now = pinch(); zoom.x += now.c[0] - gesture.c[0]; zoom.y += now.c[1] - gesture.c[1];
+      zoomTo(zoom.s * now.d / gesture.d, ...now.c); gesture = now;
+    } else if (touches.size === 1 && !splitting && !gesture && zoom.s > 1) {
+      const dx = e.clientX - last[0], dy = e.clientY - last[1];
+      if (!dragged && Math.hypot(dx, dy) < 3) { touches.set(e.pointerId, last); return; }   // a shaky tap is still a tap
+      dragged = true; zoom.x += dx; zoom.y += dy; applyZoom();
+    }
+  });
+  const lift = e => { touches.delete(e.pointerId); if (!touches.size) gesture = null; };
+  for (const t of ["pointerup", "pointercancel"]) window.addEventListener(t, lift);
+  stage.addEventListener("wheel", e => { if (!e.ctrlKey && !e.metaKey) return; e.preventDefault(); zoomTo(zoom.s * Math.exp(-e.deltaY / 200), ...fromCentre(e.clientX, e.clientY)); }, { passive: false });
+  stage.addEventListener("gesturestart", e => e.preventDefault());   // iOS would zoom the whole page instead
+}
+$("zin").addEventListener("click", () => zoomTo(zoom.s * 1.5));
+$("zout").addEventListener("click", () => zoomTo(zoom.s / 1.5));
+$("zfit").addEventListener("click", fitZoom);
+window.addEventListener("resize", applyZoom);
+const splitSay = text => { $("splithint").textContent = $("vsplithint").textContent = text; };
+const showUndo = () => { $("ounsplit").hidden = $("vunsplit").hidden = !splits.length; };
+
+// ----- separating a detail from an outline: draw a loop around it -----
+function setSplitting(on) {
+  splitting = on; loop = null;
+  for (const id of ["osplit", "vsplit"]) { $(id).setAttribute("aria-pressed", String(on)); $(id).textContent = on ? "Cancel" : "Separate a detail"; }
+  holdStage();
+  splitSay(on ? "Draw a loop around the detail. Use two fingers to zoom or move." : "");
+  if (on) { setView("prev"); setPic(false); selSig = null; selId = -1; updatePanel(); }
+  drawSelection();
+}
+const loopPoint = e => { const r = $("cv").getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]; };
+function drawLoop() {
+  const sc = $("sel"), cv = $("cv"); sc.width = cv.width; sc.height = cv.height;
+  const g = sc.getContext("2d"); g.strokeStyle = "#1e90ff"; g.lineWidth = Math.max(3, cv.width / 200) / zoom.s; g.setLineDash([g.lineWidth * 2, g.lineWidth]);
+  g.beginPath(); loop.forEach(([x, y], i) => g[i ? "lineTo" : "moveTo"](x * cv.width, y * cv.height)); g.stroke();
+}
+function finishLoop() {
+  const poly = loop; loop = null;
+  if (!poly || !design || !design.pick) return;
+  const w = design.w, h = design.h;
+  let area = 0, already = 0;
+  for (let i = 0; i < w * h && area < MIN_AREA; i++) {
+    const id = design.pick[i];
+    if (id >= 0 && insidePoly((i % w + 0.5) / w, (((i / w) | 0) + 0.5) / h, poly)) { if (design.objects[id].outline) area++; else if (design.objects[id].detail) already++; }
+  }
+  if (area < MIN_AREA) { drawSelection(); splitSay(already >= MIN_AREA ? "That shape is already separate. Tap Cancel, then tap it to change it." : "No outline found inside that loop. Draw it around the whole detail."); return; }
+  splits.push(poly); setSplitting(false); showUndo();
+  splitSay("Separated. Tap the detail to choose how it is stitched.");
+  convert();
+}
+
 function pickAt(e) {
+  if (splitting || dragged) return;
   if (!design || !design.pick) return;
   const r = $("cv").getBoundingClientRect(), fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height;
   if (fx < 0 || fy < 0 || fx >= 1 || fy >= 1) return;
@@ -2784,7 +2978,7 @@ function vidRecord() {
 function setView(v) {
   const isVid = v === "vid";
   $("vstageWrap").hidden = !isVid;
-  $("stage").hidden = isVid; $("blendrow").hidden = isVid; $("pstylerow").hidden = isVid;
+  $("stage").hidden = isVid; $("ztools").hidden = isVid; $("blendrow").hidden = isVid; $("pstylerow").hidden = isVid;
   $("thickrow").hidden = isVid || $("pstyle").value === "real";
   $("vidctl").hidden = !isVid; $("vidtrans").hidden = !isVid;
   $("vwPrev").classList.toggle("on", !isVid); $("vwVid").classList.toggle("on", isVid);
@@ -2821,7 +3015,7 @@ function loadFile(file) {
     const m = Math.min(1, 1600 / Math.max(img.width, img.height));
     const c = document.createElement("canvas"); c.width = Math.round(img.width * m); c.height = Math.round(img.height * m);
     c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
-    patchKind = null; overrides = {}; threadOrder = []; objectEdits = []; selSig = null; src = c; srcName = file.name.replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9 _-]/g, "").trim() || "design";
+    patchKind = null; overrides = {}; threadOrder = []; objectEdits = []; splits = []; showUndo(); setSplitting(false); fitZoom(); selSig = null; src = c; srcName = file.name.replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9 _-]/g, "").trim() || "design";
     $("srcname").textContent = "Using: " + file.name;
     URL.revokeObjectURL(url); convert();
   };
@@ -2895,6 +3089,16 @@ $("c_marks").addEventListener("change", () => { if (check) runCheck(); });
 $("c_threads").addEventListener("change", () => { if (check) runCheck(); else for (const L of design || []) L.hidden = false; });
 $("c_hoop").addEventListener("change", () => { $("c_hooprow").hidden = !$("c_hoop").checked; if (check) runCheck(); });
 $("c_hoopsel").addEventListener("change", () => { if (check) runCheck(); });
+$("osplit").addEventListener("click", () => setSplitting(!splitting));
+$("vsplit").addEventListener("click", () => setSplitting(!splitting));
+for (const id of ["ounsplit", "vunsplit"]) $(id).addEventListener("click", () => { splits.pop(); showUndo(); splitSay(""); selSig = null; convert(); });
+{
+  const box = document.querySelector(".layers");
+  box.addEventListener("pointerdown", e => { if (!splitting || !e.isPrimary) return; e.preventDefault(); box.setPointerCapture(e.pointerId); loop = [loopPoint(e)]; });
+  box.addEventListener("pointermove", e => { if (loop && e.isPrimary) { loop.push(loopPoint(e)); drawLoop(); } });
+  box.addEventListener("pointerup", () => { if (loop) setTimeout(finishLoop, 0); });   // after the click event, so it does not also pick a shape
+  box.addEventListener("pointercancel", () => { loop = null; drawSelection(); });
+}
 $("odone").addEventListener("click", () => { selSig = null; selId = -1; drawSelection(); updatePanel(); });
 for (const k in PATCH_KINDS) { const o = document.createElement("option"); o.value = k; o.textContent = PATCH_KINDS[k].name; $("patchkind").append(o); }
 $("patchmake").addEventListener("click", startPatch);
@@ -2904,7 +3108,7 @@ $("resetorder").addEventListener("click", () => { threadOrder = []; convert(); }
 $("pstyle").addEventListener("change", () => { if (design && design.length) render(design.w, design.h); });
 $("thick").addEventListener("change", () => { if (design && design.length) render(design.w, design.h); });
 $("file").addEventListener("change", e => loadFile(e.target.files[0]));
-$("sample").addEventListener("click", () => { patchKind = null; overrides = {}; threadOrder = []; objectEdits = []; selSig = null; src = makeSample(); srcName = "flower"; $("srcname").textContent = "Using: sample flower"; convert(); });
+$("sample").addEventListener("click", () => { patchKind = null; overrides = {}; threadOrder = []; objectEdits = []; splits = []; showUndo(); setSplitting(false); fitZoom(); selSig = null; src = makeSample(); srcName = "flower"; $("srcname").textContent = "Using: sample flower"; convert(); });
 $("fabrics").addEventListener("click", e => {
   const b = e.target.closest(".fabric"); if (!b) return;
   fabric = b.dataset.c;
