@@ -641,8 +641,9 @@
       </div>
       </div>
       <div class="details">
-      <div class="objbox" id="objbox">
-        <span class="label">6. Adjust shapes (optional)</span>
+      <details class="step" id="objbox" open>
+        <summary><span class="num">6</span>Adjust shapes (optional)</summary>
+        <div class="stepbody">
         <p class="hint" id="objhint">Click a shape in the preview to choose how it is stitched. You can change its stitch type, add a border, make it an outline, or skip it.</p>
         <div class="objform" id="objform" hidden>
           <div class="objhead"><span class="chip" id="objchip"></span><span id="objname"></span></div>
@@ -687,9 +688,11 @@
             <button class="btn small" id="odone" type="button">Done</button>
           </div>
         </div>
-      </div>
-      <div class="objbox" id="chkbox">
-        <span class="label">7. Check design (optional)</span>
+        </div>
+      </details>
+      <details class="step" id="chkbox">
+        <summary><span class="num">7</span>Check design (optional)</summary>
+        <div class="stepbody">
         <p class="hint">Choose what to check, finish setting your sliders, then run the check. Changing a setting clears the results.</p>
         <label class="check"><input id="c_marks" type="checkbox" checked> Problem markers</label>
         <label class="check"><input id="c_threads" type="checkbox" checked> Thread toggles</label>
@@ -714,13 +717,19 @@
           <ul class="list" id="chkmarks" style="margin:0;padding:0;list-style:none"></ul>
           <p class="hint" id="chknote" aria-live="polite"></p>
         </div>
-      </div>
-      <div class="objbox" id="vidbox">
-        <span class="label">8. Sewing video (optional)</span>
+        </div>
+      </details>
+      <details class="step" id="vidbox">
+        <summary><span class="num">8</span>Sewing video (optional)</summary>
+        <div class="stepbody">
         <p class="hint">Watch the design sew out in stitching order, from real time up to 10 times faster, or record it as a video file. The picture and its controls are in the viewer, under the Sewing video tab.</p>
         <div class="btns"><button class="btn small" id="vopen" type="button">Open sewing video</button></div>
-      </div>
+        </div>
+      </details>
       <p class="status" id="status" aria-live="polite"></p>
+      <details class="step" id="outbox" open>
+        <summary><span class="num">9</span>Results and save</summary>
+        <div class="stepbody">
       <div class="stats">
         <div class="stat"><b id="sStitches">0</b><span>stitches</span></div>
         <div class="stat"><b id="sJumps">0</b><span>jumps to trim</span></div>
@@ -734,6 +743,8 @@
         <button class="btn primary" id="save" type="button" disabled>Save embroidery files (.pes and .dst in a zip)</button>
         <p class="hint" id="saveHint">Open the zip in the Files app, then copy a file to a USB stick for your machine. A Brother machine reads the .pes, which keeps the thread colors. Other machines usually read the .dst.</p>
       </div>
+        </div>
+      </details>
       </div>
     </section>
   </div>
@@ -2536,10 +2547,12 @@ function drawSelection() {
   const g = sc.getContext("2d"); g.imageSmoothingEnabled = false; g.drawImage(t, 0, 0, sc.width, sc.height);
 }
 
+let shownSel = -1;
 function updatePanel() {
   const o = design && design.objects && selId >= 0 ? design.objects[selId] : null;
   $("objform").hidden = !o; $("objhint").hidden = !!o;
-  if (!o) return;
+  if (!o) { shownSel = -1; return; }
+  if (shownSel !== selId) { shownSel = selId; $("objbox").open = true; }   // picking a shape opens its section
   const ed = findEdit(objectEdits, o.cx, o.cy, o.rgb);
   $("objchip").style.background = `rgb(${o.rgb.join(",")})`;
   $("objname").textContent = (o.outline ? "Outline " : "Shape ") + (o.id + 1) + (o.thread ? " (thread " + o.thread + ")" : "");
