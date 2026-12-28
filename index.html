@@ -4,18 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="description" content="Turn a flat-colour drawing (PNG or JPG) into machine embroidery stitches. Saves .pes and .dst files for Brother machines such as the SE725.">
-<style>*,*::before,*::after{box-sizing:border-box}html,body{margin:0}  /* compact viewer bar and collapsed settings, so the picture gets the room */
-  #viewer .vbar #vpic { min-height: 32px; height: 32px; padding-block: 0; font-size: 0.66rem; letter-spacing: 0.06em; }
-  .vbar .segbtn { height: 26px; padding: 0 2px; font-size: 0.64rem; letter-spacing: 0.03em; white-space: nowrap; }
-  .vbar .segbtn::after { bottom: 0; height: 3px; }
-  .vset:not(.open) > .vsum { min-height: 21px; line-height: 1; }
-  .vsetbody .ztools { margin-top: 0; }
-  .vbar .seg { height: 32px; padding: 2px; align-content: center; }
-  .vsetbody .ztools .btn { letter-spacing: 0.04em; font-size: 0.78rem; white-space: nowrap; }
-</style>
+<style>*,*::before,*::after{box-sizing:border-box}html,body{margin:0}</style>
 </head>
 <body>
 <title>BobbinWeave: Pics to PES</title>
+
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Shippori+Mincho:wght@500;700;800&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap">
 <style>
   /* Look: Ghost of Yotei. Snow-grey washi, sumi ink, the red of the spider lilies, Mount Yotei far off and pampas grass below.
@@ -58,7 +51,7 @@
   .wrap { max-width: 1100px; margin: 0 auto; display: grid; gap: 20px; }
   h1 { font-family: var(--font-head); font-size: 1.6rem; margin: 0; letter-spacing: -0.01em; text-wrap: balance; }
   .sub { color: var(--muted); margin: 4px 0 0; max-width: 60ch; }
-  .grid { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 20px; align-items: start; }
+  .grid { display: grid; grid-template-columns: minmax(330px, 380px) minmax(0, 1fr); gap: 20px; align-items: start; }
   /* the picture stays in view while the settings scroll */
   .preview { align-self: stretch; align-content: start; }
   .viewer { position: sticky; top: 8px; z-index: 5; display: grid; gap: 12px; background: var(--surface); padding-bottom: 8px; max-height: calc(100vh - 16px); overflow-y: auto; overscroll-behavior: contain; }
@@ -75,7 +68,6 @@
     .viewer .vstage canvas { max-height: min(24vh, 180px); }
     .viewer .vsetbody { max-height: 10rem; }
     .viewer .stage { min-height: 120px; }
-    .details { order: 1; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
   }
   /* phone turned sideways: picture and viewer on the left, every setting on the right */
   @media (orientation: landscape) and (max-height: 520px) {
@@ -83,13 +75,12 @@
     body header.mast { display: none; }
     .grid { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); grid-template-rows: auto 1fr; gap: 12px; }
     .grid > .preview { display: contents; }
-    .grid > .steps { grid-column: 2; grid-row: 1; }
+    .grid > .steps { grid-column: 2; grid-row: 1 / span 2; }
     .viewer { grid-column: 1; grid-row: 1 / span 2; position: sticky; top: 0; align-self: start; order: 0; max-height: 100vh; overflow-y: auto; overscroll-behavior: contain; margin: 0; padding: 10px; border: 1px solid var(--line); border-radius: 10px; box-shadow: none; gap: 6px; }
     .viewer .vstage canvas { max-height: calc(100vh - 150px); }
     .viewer .layers canvas { max-height: calc(100vh - 150px); }
     .viewer .stage { min-height: 100px; }
     .viewer .vsetbody { max-height: 6rem; }
-    .details { grid-column: 2; grid-row: 2; order: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
   }
   .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px; display: grid; gap: 16px; min-width: 0; }
   .label { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); font-weight: 600; }
@@ -284,7 +275,7 @@
 
   /* paper, not glass: flat fill, faint grain, a 1px gold-gray hairline */
   .panel { background: var(--surface) var(--grain); border: 1px solid var(--hair); border-radius: 2px; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; padding: 24px; gap: 22px; }
-  .viewer, .details { background: var(--surface) var(--grain); border: 1px solid var(--hair); }
+  .viewer { background: var(--surface) var(--grain); border: 1px solid var(--hair); }
   .vmore, .vset { background-color: transparent; }
   .step { border: 0; border-top: 1px solid var(--hair2); border-radius: 0; background: transparent; position: relative; padding-top: 18px; }
   .step:first-of-type { border-top: 0; padding-top: 0; }
@@ -322,11 +313,10 @@
 
   /* gentle arrival: panels settle in one after another, then stay */
   @keyframes settle { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
-  .mast, .grid > .steps, .viewer, .details { animation: settle 1.6s var(--ease) both; }
+  .mast, .grid > .steps, .viewer { animation: settle 1.6s var(--ease) both; }
   .grid > .steps { animation-delay: .15s; }
   .viewer { animation-delay: .35s; }
-  .details { animation-delay: .55s; }
-  @media (prefers-reduced-motion: reduce) { .mast, .grid > .steps, .viewer, .details { animation: none; } .steam { display: none; } .segbtn::after { transition: none; } .btn, .file-btn, select, .segbtn, .mvb { transition: none; } }
+  @media (prefers-reduced-motion: reduce) { .mast, .grid > .steps, .viewer { animation: none; } .steam { display: none; } .segbtn::after { transition: none; } .btn, .file-btn, select, .segbtn, .mvb { transition: none; } }
   @media (max-width: 600px) { .panel { padding: 16px; gap: 18px; } .pot { width: 64px; } }
   /*   DRAGON css (saved for later)
   body { position: relative; }
@@ -445,7 +435,7 @@
         <div class="stepbody">
           <div class="row">
             <div class="row-head"><label class="label" for="colors">Colors (incl. background)</label><span class="val" id="colorsV">5</span></div>
-            <input id="colors" type="range" min="2" max="8" step="1" value="5">
+            <input id="colors" type="range" min="2" max="12" step="1" value="5">
             <p class="hint">Each color becomes one thread. Fewer colors means fewer thread changes.</p>
           </div>
         </div>
@@ -471,6 +461,14 @@
             <p class="hint">At the left end the satin follows the width you drew (lines under 1.0 mm become a running stitch). Move it right to force one width, 1.0 to 4.0 mm; a wider setting spills past a thinner drawn line.</p>
           </div>
           <label class="check"><input id="outline" type="checkbox" checked> Add a border around fills that have no drawn outline</label>
+          <div class="row">
+            <label class="label" for="bcolor">Border color</label>
+            <select id="bcolor">
+              <option value="same" selected>Same as the shape</option>
+              <option value="black">Black</option>
+            </select>
+            <p class="hint">Black sews every added border in one black thread, last, so it sits on top. It joins the detected outline thread when that is dark.</p>
+          </div>
         </div>
       </details>
 
@@ -568,21 +566,120 @@
         </div>
       </details>
 
-      <details class="step" open>
-        <summary><span class="num">5</span>Preview look</summary>
+      <div class="details">
+      <details class="step" id="objbox" open>
+        <summary><span class="num">5</span>Adjust shapes (optional)</summary>
         <div class="stepbody">
+        <p class="hint" id="objhint">Click a shape in the preview to choose how it is stitched. You can change its stitch type, add a border, make it an outline, or skip it.</p>
+        <div class="btns"><button class="btn small" id="osplit" type="button" aria-pressed="false">Separate a detail</button><button class="btn small" id="ounsplit" type="button" hidden>Undo last separation</button></div>
+        <p class="hint" id="splithint" aria-live="polite"></p>
+        <div class="objform" id="objform" hidden>
+          <div class="objhead"><span class="chip" id="objchip"></span><span id="objname"></span></div>
+          <p class="hint" id="objinfo"></p>
           <div class="row">
-            <span class="label">Preview fabric colour</span>
-            <div class="fabrics" id="fabrics">
-              <button class="fabric" type="button" data-c="#ffffff" style="background:#ffffff" aria-label="White fabric" aria-pressed="true"></button>
-              <button class="fabric" type="button" data-c="#e3d3b4" style="background:#e3d3b4" aria-label="Sand fabric" aria-pressed="false"></button>
-              <button class="fabric" type="button" data-c="#28406b" style="background:#28406b" aria-label="Navy fabric" aria-pressed="false"></button>
-              <button class="fabric" type="button" data-c="#1b1b1d" style="background:#1b1b1d" aria-label="Black fabric" aria-pressed="false"></button>
-            </div>
+            <label class="label" for="otype">Stitch type</label>
+            <select id="otype">
+              <option value="">Use default</option>
+              <option value="fill">Fill</option>
+              <option value="satin">Satin</option>
+              <option value="satin-line">Satin line (outline)</option>
+              <option value="run">Run (outline only)</option>
+              <option value="cross">Cross-hatch</option>
+              <option value="auto">Auto</option>
+              <option value="skip">Skip (do not stitch)</option>
+            </select>
           </div>
-          <p class="hint">Next: review the preview, run the design check, watch the sewing video, then save.</p>
+          <div class="row">
+            <label class="label" for="oborder">Border (fills only)</label>
+            <select id="oborder">
+              <option value="">Use default</option>
+              <option value="none">None</option>
+              <option value="run">Running stitch</option>
+              <option value="satin">Satin</option>
+            </select>
+          </div>
+          <div class="row">
+            <label class="label" for="obcolor">Border color</label>
+            <select id="obcolor">
+              <option value="">Use default</option>
+              <option value="same">Same as the shape</option>
+              <option value="black">Black</option>
+            </select>
+          </div>
+          <div class="row">
+            <div class="row-head"><label class="label" for="orlen">Running stitch length</label><span class="val" id="orlenV"></span></div>
+            <input id="orlen" type="range" min="10" max="40" step="5" value="20">
+            <p class="hint">For this shape's running stitches and running border. Shorter follows curves more closely.</p>
+          </div>
+          <div class="row">
+            <div class="row-head"><label class="label" for="oangle">Fill angle</label><span class="val" id="oangleV"></span></div>
+            <input id="oangle" type="range" min="0" max="175" step="5" value="0">
+          </div>
+          <div class="row">
+            <label class="label" for="olater">When to sew this shape</label>
+            <select id="olater">
+              <option value="0">With the other shapes of its color (default)</option>
+              <option value="1">Later: after the other fills, before the outlines</option>
+              <option value="2">Last: after the outlines</option>
+            </select>
+            <p class="hint">A shape sewn later becomes its own thread of the same color, so it can sit on top of other shapes. Use the arrows in the thread list to place it exactly.</p>
+          </div>
+          <div class="btns">
+            <button class="btn small" id="oreset" type="button">Reset this shape</button>
+            <button class="btn small" id="odone" type="button">Done</button>
+          </div>
+        </div>
         </div>
       </details>
+      <details class="step" id="chkbox">
+        <summary><span class="num">6</span>Check design (optional)</summary>
+        <div class="stepbody">
+        <p class="hint">Choose what to check, finish setting your sliders, then run the check. Changing a setting clears the results.</p>
+        <label class="check"><input id="c_marks" type="checkbox" checked> Problem markers</label>
+        <label class="check"><input id="c_threads" type="checkbox" checked> Thread toggles</label>
+        <label class="check"><input id="c_hoop" type="checkbox" checked> Hoop check</label>
+        <div class="row" id="c_hooprow">
+          <label class="label" for="c_hoopsel">Hoop</label>
+          <select id="c_hoopsel">
+            <option value="100,100">100 x 100 mm (4 x 4 in)</option>
+            <option value="130,180">130 x 180 mm (5 x 7 in)</option>
+            <option value="130,130">130 x 130 mm</option>
+            <option value="160,260">160 x 260 mm (6 x 10 in)</option>
+            <option value="200,200">200 x 200 mm</option>
+          </select>
+        </div>
+        <div class="btns"><button class="btn small" id="runcheck" type="button">Run check</button><button class="btn small" id="clearcheck" type="button">Clear</button></div>
+        <div id="chkout" hidden>
+          <p id="chkhoop" hidden style="margin:0"><span class="badge" id="chkhoopbadge"></span></p>
+          <p class="hint" id="chkhooptext" hidden></p>
+          <p id="chkcount" hidden style="margin:0"><span class="badge" id="chkcountbadge"></span></p>
+          <p class="hint" id="chkcounttext" hidden></p>
+          <div id="chkthwrap" hidden><span class="label">Show or hide threads</span><ul id="chkthreads" style="margin:4px 0 0;padding:0;list-style:none"></ul><p class="hint">Hiding a thread only changes the preview. The saved file still has every thread.</p></div>
+          <ul class="list" id="chkmarks" style="margin:0;padding:0;list-style:none"></ul>
+          <p class="hint" id="chknote" aria-live="polite"></p>
+        </div>
+        </div>
+      </details>
+      <p class="status" id="status" aria-live="polite"></p>
+      <details class="step" id="outbox" open>
+        <summary><span class="num">7</span>Results and save</summary>
+        <div class="stepbody">
+      <div class="stats">
+        <div class="stat"><b id="sStitches">0</b><span>stitches</span></div>
+        <div class="stat"><b id="sJumps">0</b><span>jumps to trim</span></div>
+        <div class="stat"><b id="sColors">0</b><span>thread colors</span></div>
+        <div class="stat"><b id="sSize">0</b><span>size in mm</span></div>
+      </div>
+      <ul class="threads" id="threads"></ul>
+      <div class="row" id="orderrow"><p class="hint">Threads sew from top to bottom. Use the arrows to change the order. The suggested order sews big fills first and the outlines and fine detail last, so they sit on top.</p>
+        <button class="btn" id="resetorder" type="button">Reset to suggested order</button></div>
+      <div class="row">
+        <button class="btn primary" id="save" type="button" disabled>Save embroidery files (.pes and .dst in a zip)</button>
+        <p class="hint" id="saveHint">Open the zip in the Files app, then copy a file to a USB stick for your machine. A Brother machine reads the .pes, which keeps the thread colors. Other machines usually read the .dst.</p>
+      </div>
+        </div>
+      </details>
+      </div>
     </section>
 
     <section class="panel preview" aria-label="Stitch preview">
@@ -616,6 +713,15 @@
       <div class="vset" id="vset">
         <button type="button" class="vsum" id="vsetbtn" aria-expanded="false" aria-controls="vsetbody">Viewer settings</button>
         <div class="vsetbody" id="vsetbody" role="region" aria-label="Viewer settings" tabindex="0" hidden>
+          <div class="row" id="fabricrow">
+            <span class="label">Preview fabric colour</span>
+            <div class="fabrics" id="fabrics">
+              <button class="fabric" type="button" data-c="#ffffff" style="background:#ffffff" aria-label="White fabric" aria-pressed="true"></button>
+              <button class="fabric" type="button" data-c="#e3d3b4" style="background:#e3d3b4" aria-label="Sand fabric" aria-pressed="false"></button>
+              <button class="fabric" type="button" data-c="#28406b" style="background:#28406b" aria-label="Navy fabric" aria-pressed="false"></button>
+              <button class="fabric" type="button" data-c="#1b1b1d" style="background:#1b1b1d" aria-label="Black fabric" aria-pressed="false"></button>
+            </div>
+          </div>
         <div id="ztools">
           <div class="ztools">
             <button class="btn small" id="zout" type="button" aria-label="Zoom out">&minus;</button>
@@ -666,114 +772,6 @@
           </div>
         </div>
       </div>
-      </div>
-      <div class="details">
-      <details class="step" id="objbox" open>
-        <summary><span class="num">6</span>Adjust shapes (optional)</summary>
-        <div class="stepbody">
-        <p class="hint" id="objhint">Click a shape in the preview to choose how it is stitched. You can change its stitch type, add a border, make it an outline, or skip it.</p>
-        <div class="btns"><button class="btn small" id="osplit" type="button" aria-pressed="false">Separate a detail</button><button class="btn small" id="ounsplit" type="button" hidden>Undo last separation</button></div>
-        <p class="hint" id="splithint" aria-live="polite"></p>
-        <div class="objform" id="objform" hidden>
-          <div class="objhead"><span class="chip" id="objchip"></span><span id="objname"></span></div>
-          <p class="hint" id="objinfo"></p>
-          <div class="row">
-            <label class="label" for="otype">Stitch type</label>
-            <select id="otype">
-              <option value="">Use default</option>
-              <option value="fill">Fill</option>
-              <option value="satin">Satin</option>
-              <option value="satin-line">Satin line (outline)</option>
-              <option value="run">Run (outline only)</option>
-              <option value="cross">Cross-hatch</option>
-              <option value="auto">Auto</option>
-              <option value="skip">Skip (do not stitch)</option>
-            </select>
-          </div>
-          <div class="row">
-            <label class="label" for="oborder">Border (fills only)</label>
-            <select id="oborder">
-              <option value="">Use default</option>
-              <option value="none">None</option>
-              <option value="run">Running stitch</option>
-              <option value="satin">Satin</option>
-            </select>
-          </div>
-          <div class="row">
-            <div class="row-head"><label class="label" for="oangle">Fill angle</label><span class="val" id="oangleV"></span></div>
-            <input id="oangle" type="range" min="0" max="175" step="5" value="0">
-          </div>
-          <div class="row">
-            <label class="label" for="olater">When to sew this shape</label>
-            <select id="olater">
-              <option value="0">With the other shapes of its color (default)</option>
-              <option value="1">Later: after the other fills, before the outlines</option>
-              <option value="2">Last: after the outlines</option>
-            </select>
-            <p class="hint">A shape sewn later becomes its own thread of the same color, so it can sit on top of other shapes. Use the arrows in the thread list to place it exactly.</p>
-          </div>
-          <div class="btns">
-            <button class="btn small" id="oreset" type="button">Reset this shape</button>
-            <button class="btn small" id="odone" type="button">Done</button>
-          </div>
-        </div>
-        </div>
-      </details>
-      <details class="step" id="chkbox">
-        <summary><span class="num">7</span>Check design (optional)</summary>
-        <div class="stepbody">
-        <p class="hint">Choose what to check, finish setting your sliders, then run the check. Changing a setting clears the results.</p>
-        <label class="check"><input id="c_marks" type="checkbox" checked> Problem markers</label>
-        <label class="check"><input id="c_threads" type="checkbox" checked> Thread toggles</label>
-        <label class="check"><input id="c_hoop" type="checkbox" checked> Hoop check</label>
-        <div class="row" id="c_hooprow">
-          <label class="label" for="c_hoopsel">Hoop</label>
-          <select id="c_hoopsel">
-            <option value="100,100">100 x 100 mm (4 x 4 in)</option>
-            <option value="130,180">130 x 180 mm (5 x 7 in)</option>
-            <option value="130,130">130 x 130 mm</option>
-            <option value="160,260">160 x 260 mm (6 x 10 in)</option>
-            <option value="200,200">200 x 200 mm</option>
-          </select>
-        </div>
-        <div class="btns"><button class="btn small" id="runcheck" type="button">Run check</button><button class="btn small" id="clearcheck" type="button">Clear</button></div>
-        <div id="chkout" hidden>
-          <p id="chkhoop" hidden style="margin:0"><span class="badge" id="chkhoopbadge"></span></p>
-          <p class="hint" id="chkhooptext" hidden></p>
-          <p id="chkcount" hidden style="margin:0"><span class="badge" id="chkcountbadge"></span></p>
-          <p class="hint" id="chkcounttext" hidden></p>
-          <div id="chkthwrap" hidden><span class="label">Show or hide threads</span><ul id="chkthreads" style="margin:4px 0 0;padding:0;list-style:none"></ul><p class="hint">Hiding a thread only changes the preview. The saved file still has every thread.</p></div>
-          <ul class="list" id="chkmarks" style="margin:0;padding:0;list-style:none"></ul>
-          <p class="hint" id="chknote" aria-live="polite"></p>
-        </div>
-        </div>
-      </details>
-      <details class="step" id="vidbox">
-        <summary><span class="num">8</span>Sewing video (optional)</summary>
-        <div class="stepbody">
-        <p class="hint">Watch the design sew out in stitching order, from real time up to 10 times faster, or record it as a video file. The picture and its controls are in the viewer, under the Sewing video tab.</p>
-        <div class="btns"><button class="btn small" id="vopen" type="button">Open sewing video</button></div>
-        </div>
-      </details>
-      <p class="status" id="status" aria-live="polite"></p>
-      <details class="step" id="outbox" open>
-        <summary><span class="num">9</span>Results and save</summary>
-        <div class="stepbody">
-      <div class="stats">
-        <div class="stat"><b id="sStitches">0</b><span>stitches</span></div>
-        <div class="stat"><b id="sJumps">0</b><span>jumps to trim</span></div>
-        <div class="stat"><b id="sColors">0</b><span>thread colors</span></div>
-        <div class="stat"><b id="sSize">0</b><span>size in mm</span></div>
-      </div>
-      <ul class="threads" id="threads"></ul>
-      <div class="row" id="orderrow"><p class="hint">Threads sew from top to bottom. Use the arrows to change the order. The suggested order sews big fills first and the outlines and fine detail last, so they sit on top.</p>
-        <button class="btn" id="resetorder" type="button">Reset to suggested order</button></div>
-      <div class="row">
-        <button class="btn primary" id="save" type="button" disabled>Save embroidery files (.pes and .dst in a zip)</button>
-        <p class="hint" id="saveHint">Open the zip in the Files app, then copy a file to a USB stick for your machine. A Brother machine reads the .pes, which keeps the thread colors. Other machines usually read the .dst.</p>
-      </div>
-        </div>
-      </details>
       </div>
     </section>
   </div>
@@ -1628,6 +1626,13 @@ function stitchesForComponent(lab, w, h, c, kind, angle, outline, spacing, outli
   return { st, kind };
 }
 
+// just the border of one shape (used when borders are sewn in their own black thread)
+function borderOnly(lab, w, h, c, style, borderWidth) {
+  const st = style === "satin" ? satinBorder(lab, w, h, c, borderWidth || 20, null) : runPasses(contourOutlines(lab, w, h, c), RUN_PASSES);
+  if (st.length && st[0].c !== "J") st[0] = Object.assign({}, st[0], { c: "J" });
+  return st;
+}
+
 const SLIVER_ROUNDS = 3, OUTLINE_MAX = 60, OUTLINE_TOUCH = 0.3, OUTLINE_MIN_SATIN = 10;
 
 // grow a mask by k pixels in every direction (square), using running sums
@@ -1934,6 +1939,7 @@ function buildDesign(rgba, w, h, opt) {
   const bg = clear >= 0 ? clear : backgroundLabel(labels, w, h, centers.length);
   const { objs, tuck } = segmentObjects(labels, w, h, bg, centers.length, opt.outlineMode || "auto", centers, clear, solidPixels(rgba, labels, centers, clear));
   const design = [], objects = [], pick = new Int32Array(w * h).fill(-1), edits = opt.objectEdits || [];
+  const blk = { st: [], used: {}, units: [] };   // borders sewn in black
   let kcount = 0;   // threads of the normal order so far (a shape sewn later gets its own thread and does not shift the numbering)
   for (const L of objs) {
     const rgb = centers[L.ci].slice();
@@ -1963,7 +1969,17 @@ function buildDesign(rgba, w, h, opt) {
       if (thin) { kind = thin === "satin-line" && style !== "satin" ? "run" : thin; border = false; }
       if (kind === "skip") { obj.kind = "skip"; continue; }
       // a fill that already has a satin outline on top needs no border of its own
-      const r = stitchesForComponent(lab, w, h, c, kind, angle, border, opt.spacing / dens, style, opt.borderWidth || 0, opt.fillLayers || 1, line || !!thin, !!thin);
+      // black borders: the fill is sewn without its border, which goes to one shared black thread sewn last
+      const blackB = ((ed && ed.bcolor) || opt.borderColor) === "black" && border && !(line || thin);
+      const runBase = RUN_STITCH; if (ed && ed.rlen != null) RUN_STITCH = ed.rlen;   // this shape's own running stitch length
+      let r, bs = [];
+      try {
+        r = stitchesForComponent(lab, w, h, c, kind, angle, blackB ? false : border, opt.spacing / dens, style, opt.borderWidth || 0, opt.fillLayers || 1, line || !!thin, !!thin);
+        if (blackB && (r.kind === "fill" || r.kind === "cross")) bs = borderOnly(lab, w, h, c, style, opt.borderWidth || 0);
+      } finally { RUN_STITCH = runBase; }
+      if (blackB && (r.kind === "fill" || r.kind === "cross")) {
+        if (bs.length) { blk.st = blk.st.concat(bs); blk.units.push({ st: bs, rev: false }); blk.used[style === "satin" ? "satin-line" : "run"] = (blk.used[style === "satin" ? "satin-line" : "run"] || 0) + 1; }
+      }
       obj.kind = r.kind; obj.stitches = r.st.filter(p => p.c === "S").length;
       G.st = G.st.concat(r.st); G.used[r.kind] = (G.used[r.kind] || 0) + 1;
       // one shape's stitches: the path planner may reorder these, and may sew one backwards when that is safe (not a fill with a border on top)
@@ -1974,6 +1990,13 @@ function buildDesign(rgba, w, h, opt) {
       design.push({ rgb, st: G.st, used: G.used, key: g ? "l" + L.idx + "." + g : ++kcount, ckey: g ? L.idx + 100000 * g : L.idx, later: g, outline: !!L.outline, objs: G.mine, units: G.units,
         tag: g ? (g === 1 ? "shapes sewn later" : "shapes sewn last") : L.outline ? "outline" : L.tucked ? "extends " + (tuck / 10).toFixed(1) + " mm under the outline" : "" });
     });
+  }
+  // black borders join a dark detected outline thread, or get a black thread of their own at the end of the normal order
+  if (blk.st.length) {
+    const lumOf = c => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+    const host = design.find(L => L.outline && !L.later && lumOf(L.rgb) < 70);
+    if (host) { host.st = host.st.concat(blk.st); host.units = host.units.concat(blk.units); for (const k in blk.used) host.used[k] = (host.used[k] || 0) + blk.used[k]; }
+    else design.push({ rgb: [0, 0, 0], st: blk.st, used: blk.used, key: "bb", ckey: -2, later: 0, outline: true, objs: [], units: blk.units, tag: "black borders" });
   }
   // shapes sewn "later" go after the other fills and before the outlines; "last" ones at the very end
   { const keep = design.filter(L => !L.later), l1 = design.filter(L => L.later === 1), l2 = design.filter(L => L.later === 2);
@@ -2442,7 +2465,7 @@ function convert() {
   const px = g.getImageData(0, 0, w, h).data;
   clearCheck();
   try {
-    const opts = { colors, spacing, outline, stitch, angle, overrides, order: threadOrder, outlineStyle, borderWidth, fillLayers, satinSpacing, runLength, runPasses, pullSatin: +$("pullsat").value, pullFill: +$("pullfill").value, densityPct: +$("densadj").value, ulSatin: $("ulsat").value, ulFill: $("ulfill").value, knockdown: $("knock").checked, pathPlan: $("pplan").checked, travelMax: +$("ptravel").value, outlineMode, splits, objectEdits  };
+    const opts = { colors, spacing, outline, stitch, angle, overrides, order: threadOrder, outlineStyle, borderWidth, fillLayers, satinSpacing, runLength, runPasses, pullSatin: +$("pullsat").value, pullFill: +$("pullfill").value, densityPct: +$("densadj").value, ulSatin: $("ulsat").value, ulFill: $("ulfill").value, knockdown: $("knock").checked, borderColor: $("bcolor").value, pathPlan: $("pplan").checked, travelMax: +$("ptravel").value, outlineMode, splits, objectEdits  };
     design = patchKind ? buildTestPatch(opts, patchKind) : buildDesign(px, w, h, opts);
     if (patchKind) { design.patchSrc = patchCanvas(design); }
   } catch (e) { design = null; setStatus("Something went wrong converting this image."); }
@@ -2743,6 +2766,8 @@ function updatePanel() {
   $("otype").value = (ed && ed.type) || "";
   $("oborder").value = (ed && ed.border) || "";
   $("olater").value = String((ed && ed.later) || 0);
+  $("obcolor").value = (ed && ed.bcolor) || "";
+  { const rc = ed && ed.rlen != null, rl = rc ? ed.rlen : +$("rlen").value; $("orlen").value = rl; $("orlenV").textContent = (rc ? "" : "default ") + (rl / 10).toFixed(1) + " mm"; }
   const custom = ed && ed.angle != null, ang = custom ? ed.angle : +$("angle").value;
   $("oangle").value = ang; $("oangleV").textContent = (custom ? "" : "default ") + ang + "\u00b0";
 }
@@ -2752,7 +2777,7 @@ function editSelected(patch) {
   let ed = objectEdits.includes(o.edit) ? o.edit : null;
   if (!ed) { ed = o.edit = { nx: o.ax, ny: o.ay, rgb: o.rgb.slice() }; objectEdits.push(ed); }
   Object.assign(ed, patch);
-  if (!ed.type && !ed.border && ed.angle == null && !ed.later) objectEdits = objectEdits.filter(e => e !== ed);
+  if (!ed.type && !ed.border && ed.angle == null && !ed.later && !ed.bcolor && ed.rlen == null) objectEdits = objectEdits.filter(e => e !== ed);
   selSig = { ax: o.ax, ay: o.ay, rgb: o.rgb };
   schedule();
 }
@@ -3069,7 +3094,6 @@ function setView(v) {
 }
 $("vwPrev").addEventListener("click", () => setView("prev"));
 $("vwVid").addEventListener("click", () => setView("vid"));
-$("vopen").addEventListener("click", () => { setView("vid"); setPic(false); });
 
 // remembered per device where the browser allows it
 const pref = { get(k) { try { return localStorage.getItem("stitch." + k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem("stitch." + k, v ? "1" : "0"); } catch (e) { /* not available */ } } };
@@ -3141,6 +3165,7 @@ $("machine").addEventListener("change", () => applyMachine(false));
 $("outline").addEventListener("change", schedule);
 $("stitch").addEventListener("change", schedule);
 $("ostyle").addEventListener("change", schedule);
+$("bcolor").addEventListener("change", schedule);
 $("layers").addEventListener("change", schedule);
 $("rpass").addEventListener("change", schedule);
 $("pplan").addEventListener("change", schedule);
@@ -3149,6 +3174,8 @@ $("blend").addEventListener("input", applyBlend);
 document.querySelector(".layers").addEventListener("click", pickAt);
 $("otype").addEventListener("change", () => editSelected({ type: $("otype").value }));
 $("oborder").addEventListener("change", () => editSelected({ border: $("oborder").value }));
+$("obcolor").addEventListener("change", () => editSelected({ bcolor: $("obcolor").value }));
+$("orlen").addEventListener("input", () => { $("orlenV").textContent = ($("orlen").value / 10).toFixed(1) + " mm"; editSelected({ rlen: +$("orlen").value }); });
 $("olater").addEventListener("change", () => editSelected({ later: +$("olater").value }));
 $("oangle").addEventListener("input", () => { $("oangleV").textContent = $("oangle").value + "\u00b0"; editSelected({ angle: +$("oangle").value }); });
 $("oreset").addEventListener("click", () => {
@@ -3344,7 +3371,6 @@ convert();
 })();
 </script>
 -->
-
 
 </body>
 </html>
