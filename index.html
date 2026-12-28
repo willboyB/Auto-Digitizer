@@ -4,7 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="description" content="Turn a flat-colour drawing (PNG or JPG) into machine embroidery stitches. Saves .pes and .dst files for Brother machines such as the SE725.">
-<style>*,*::before,*::after{box-sizing:border-box}html,body{margin:0}</style>
+<style>*,*::before,*::after{box-sizing:border-box}html,body{margin:0}  /* compact viewer bar and collapsed settings, so the picture gets the room */
+  #viewer .vbar #vpic { min-height: 32px; height: 32px; padding-block: 0; font-size: 0.66rem; letter-spacing: 0.06em; }
+  .vbar .segbtn { height: 26px; padding: 0 2px; font-size: 0.64rem; letter-spacing: 0.03em; white-space: nowrap; }
+  .vbar .segbtn::after { bottom: 0; height: 3px; }
+  .vset:not(.open) > .vsum { min-height: 21px; line-height: 1; }
+  .vsetbody .ztools { margin-top: 0; }
+  .vbar .seg { height: 32px; padding: 2px; align-content: center; }
+  .vsetbody .ztools .btn { letter-spacing: 0.04em; font-size: 0.78rem; white-space: nowrap; }
+</style>
 </head>
 <body>
 <title>BobbinWeave: Pics to PES</title>
@@ -596,16 +604,6 @@
             <canvas id="mark" width="10" height="10" aria-hidden="true" style="pointer-events:none"></canvas>
           </div>
         </div>
-        <div id="ztools">
-          <div class="ztools">
-            <button class="btn small" id="zout" type="button" aria-label="Zoom out">&minus;</button>
-            <button class="btn small" id="zin" type="button" aria-label="Zoom in">+</button>
-            <button class="btn small" id="zfit" type="button">Fit</button>
-            <button class="btn small" id="vsplit" type="button" aria-pressed="false">Separate a detail</button>
-            <button class="btn small" id="vunsplit" type="button" hidden>Undo</button>
-          </div>
-          <p class="hint zhint" id="vsplithint" aria-live="polite"></p>
-        </div>
       </div>
       <div id="vidtrans" hidden>
         <div class="vctl">
@@ -618,6 +616,16 @@
       <div class="vset" id="vset">
         <button type="button" class="vsum" id="vsetbtn" aria-expanded="false" aria-controls="vsetbody">Viewer settings</button>
         <div class="vsetbody" id="vsetbody" role="region" aria-label="Viewer settings" tabindex="0" hidden>
+        <div id="ztools">
+          <div class="ztools">
+            <button class="btn small" id="zout" type="button" aria-label="Zoom out">&minus;</button>
+            <button class="btn small" id="zin" type="button" aria-label="Zoom in">+</button>
+            <button class="btn small" id="zfit" type="button">Fit</button>
+            <button class="btn small" id="vsplit" type="button" aria-pressed="false">Separate a detail</button>
+            <button class="btn small" id="vunsplit" type="button" hidden>Undo</button>
+          </div>
+          <p class="hint zhint" id="vsplithint" aria-live="polite"></p>
+        </div>
           <div class="row" id="blendrow">
             <div class="row-head"><label class="label" for="blend">Compare with your original</label><span class="val" id="blendV">Digitized</span></div>
             <input id="blend" type="range" min="0" max="100" step="1" value="0">
