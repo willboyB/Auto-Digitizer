@@ -447,14 +447,14 @@
         <summary><span class="num">3</span>Outlines and borders</summary>
         <div class="stepbody">
           <div class="row">
-            <label class="check"><input id="omode" type="checkbox" checked> Detect drawn borders as outlines</label>
+            <label class="check"><input id="omode" type="checkbox"> Detect drawn borders as outlines</label>
             <p class="hint">Dark borders are stitched last as an outline. The colors underneath extend beneath them, so every shape is complete.</p>
           </div>
           <div class="row">
             <label class="label" for="ostyle">Outline and border style</label>
             <select id="ostyle">
-              <option value="satin" selected>Satin</option>
-              <option value="run">Running stitch</option>
+              <option value="satin">Satin</option>
+              <option value="run" selected>Running stitch</option>
             </select>
           </div>
           <div class="row">
@@ -543,7 +543,7 @@
             <p class="hint">Sews the shapes of each thread in a good order, and some of them backwards, so the needle travels less between shapes.</p>
             <div class="row-head"><label class="label" for="ptravel">Join shapes closer than</label><span class="val" id="ptravelV">2.0 mm</span></div>
             <input id="ptravel" type="range" min="0" max="80" step="5" value="20">
-            <p class="hint">Two shapes of the same color this close are joined with a few stitches instead of a jump. The joining stitches can show on the fabric, so use 0 to always jump. Jumps need trimming by hand on a machine without an auto cutter.</p>
+            <p class="hint">Two shapes of the same color this close are joined with a few stitches instead of a jump, but only where later stitching will hide them. Anything that would still show is a jump. Use 0 to always jump between shapes. Jumps need trimming by hand on a machine without an auto cutter.</p>
             <p class="hint" id="planinfo" aria-live="polite"></p>
           </div>
           <div class="row">
@@ -630,6 +630,9 @@
               <option value="plain">Plain lines</option>
             </select>
           </div>
+          <label class="check"><input id="vjumps" type="checkbox" checked> Show jump stitches (loose thread between areas)</label>
+          <label class="check"><input id="hijumps" type="checkbox"> Highlight jump stitches in bright pink</label>
+          <label class="check"><input id="showtravel" type="checkbox"> Highlight travel stitches in lime green</label>
           <label class="check" id="thickrow" hidden><input id="thick" type="checkbox" checked> Show real thread thickness (about 0.35 mm)</label>
           <div class="vidctl" id="vidctl" hidden>
             <div class="row">
@@ -637,7 +640,6 @@
               <input id="vspeed" type="range" min="1" max="10" step="1" value="4">
             </div>
             <p class="hint" id="vinfo"></p>
-            <label class="check"><input id="vjumps" type="checkbox" checked> Show jump lines (the loose thread between areas)</label>
             <div class="vmore" id="vmore">
               <button type="button" class="vsum" id="vmorebtn" aria-expanded="false" aria-controls="vmorebody">Machine timing</button>
               <div class="vmorebody" id="vmorebody" hidden>
@@ -787,7 +789,7 @@ const FABRICS = {
 
 const FILL_STITCH = 30, MIN_AREA = 60, JUMP_GAP = 30, MIN_RUN = 4;
 let SATIN_SPACING = 2.5;
-const SATIN_MAX = 70;
+const SATIN_MAX = 70, BAND_MAX = 15;
 const STITCH_TYPES = ["fill", "satin", "satin-line", "run", "cross", "auto"];
 const LINE_MAX = 100;
 const STITCH_LABELS = { fill: "Fill", satin: "Satin", "satin-line": "Satin line (follows strokes)", run: "Run (outline only)", cross: "Cross-hatch", auto: "Auto (per shape)" };
@@ -1025,13 +1027,16 @@ function fillStitches(lab, w, c, spacing, ext) {
   const sewTo = (a, yy, y) => {
     if (!cur) { out.push({ x: a, y: yy, c: "J" }); return; }
     const gap = Math.hypot(a - cur[0], yy - cur[1]);
-    if (gap <= JUMP_GAP) { for (const p of splitLine(cur, [a, yy], FILL_STITCH)) out.push({ x: p[0], y: p[1], c: "S" }); return; }
+    // a short hop sews straight over, but never across a hole in the shape (that would draw thread over what shows there)
+    if (gap <= JUMP_GAP && (gap <= 8 || insideLine(lab, w, c.id, cur[0], cur[1], a, y, Math.max(ext, 3)))) {
+      const rise = Math.abs(yy - cur[1]), t = gap > 10 && (rise < 0.1 || rise > spacing * 1.5) ? 1 : 0;
+      for (const p of splitLine(cur, [a, yy], FILL_STITCH)) out.push({ x: p[0], y: p[1], c: "S", t }); return; }
     if (PLAN_TRAVEL) {
-      if (gap <= TRAVEL_MAX_IN && insideLine(lab, w, c.id, cur[0], cur[1], a, y, ext)) { for (const p of splitLine(cur, [a, yy], FILL_STITCH)) out.push({ x: p[0], y: p[1], c: "S" }); return; }
+      if (gap <= TRAVEL_MAX_IN && insideLine(lab, w, c.id, cur[0], cur[1], a, y, ext)) { for (const p of splitLine(cur, [a, yy], FILL_STITCH)) out.push({ x: p[0], y: p[1], c: "S", t: 1 }); return; }
       const route = shapePath(lab, w, c.id, cur[0], cur[1], a, y, TRAVEL_MAX_PATH);
       if (route) {
         let at = cur; route.push([a, yy]);
-        for (const pt of route) { for (const p of splitLine(at, pt, FILL_STITCH)) out.push({ x: p[0], y: p[1], c: "S" }); at = pt; }
+        for (const pt of route) { for (const p of splitLine(at, pt, FILL_STITCH)) out.push({ x: p[0], y: p[1], c: "S", t: 1 }); at = pt; }
         return;
       }
     }
@@ -1121,7 +1126,7 @@ function fillAngled(lab, w, c, angle, spacing, ext) {
   const { m, bw, bh } = cropMask(lab, w, c);
   if (angle % 180 === 0) {
     const box = { id: 1, minX: 0, maxX: bw - 1, minY: 0, maxY: bh - 1 };
-    return fillStitches(m, bw, box, spacing, ext).map(p => ({ x: p.x + c.minX, y: p.y + c.minY, c: p.c }));
+    return fillStitches(m, bw, box, spacing, ext).map(p => ({ x: p.x + c.minX, y: p.y + c.minY, c: p.c, t: p.t }));
   }
   const t = angle * Math.PI / 180, cs = Math.cos(t), sn = Math.sin(t);
   const size = Math.ceil(Math.hypot(bw, bh)) + 4, half = size / 2;
@@ -1134,7 +1139,7 @@ function fillAngled(lab, w, c, angle, spacing, ext) {
   const box = { id: 1, minX: 0, maxX: size - 1, minY: 0, maxY: size - 1 };
   return fillStitches(rot, size, box, spacing, ext).map(p => {
     const px = p.x - half, py = p.y - half;
-    return { x: cs * px - sn * py + bw / 2 - 0.5 + c.minX, y: sn * px + cs * py + bh / 2 - 0.5 + c.minY, c: p.c };
+    return { x: cs * px - sn * py + bw / 2 - 0.5 + c.minX, y: sn * px + cs * py + bh / 2 - 0.5 + c.minY, c: p.c, t: p.t };
   });
 }
 
@@ -1145,15 +1150,15 @@ function chainPass(out, pass, lab, w, id, pad) {
   if (PLAN_TRAVEL && last && first && first.c === "J") {
     const d = Math.hypot(first.x - last.x, first.y - last.y);
     if (d <= TRAVEL_MAX_IN && insideLine(lab, w, id, last.x, last.y, first.x, first.y, pad)) {
-      pass = pass.slice(); pass[0] = { x: first.x, y: first.y, c: "S" };
-      out = out.concat(splitLine([last.x, last.y], [first.x, first.y], FILL_STITCH).slice(0, -1).map(q => ({ x: q[0], y: q[1], c: "S" })));
+      pass = pass.slice(); pass[0] = { x: first.x, y: first.y, c: "S", t: 1 };
+      out = out.concat(splitLine([last.x, last.y], [first.x, first.y], FILL_STITCH).slice(0, -1).map(q => ({ x: q[0], y: q[1], c: "S", t: 1 })));
     } else {
       const route = shapePath(lab, w, id, last.x, last.y, first.x, first.y, TRAVEL_MAX_PATH);
       if (route) {
-        pass = pass.slice(); pass[0] = { x: first.x, y: first.y, c: "S" };
+        pass = pass.slice(); pass[0] = { x: first.x, y: first.y, c: "S", t: 1 };
         let at = [last.x, last.y]; const add = [];
-        for (const pt of route.slice(0, -1)) { for (const q of splitLine(at, pt, FILL_STITCH)) add.push({ x: q[0], y: q[1], c: "S" }); at = pt; }
-        for (const q of splitLine(at, [first.x, first.y], FILL_STITCH).slice(0, -1)) add.push({ x: q[0], y: q[1], c: "S" });
+        for (const pt of route.slice(0, -1)) { for (const q of splitLine(at, pt, FILL_STITCH)) add.push({ x: q[0], y: q[1], c: "S", t: 1 }); at = pt; }
+        for (const q of splitLine(at, [first.x, first.y], FILL_STITCH).slice(0, -1)) add.push({ x: q[0], y: q[1], c: "S", t: 1 });
         out = out.concat(add);
       }
     }
@@ -1226,7 +1231,7 @@ function pairUnder(under, top) {
 function seqRuns(a, b) {
   if (!a.length) return b; if (!b.length) return a;
   const l = a[a.length - 1], f = b[0];
-  if (Math.hypot(f.x - l.x, f.y - l.y) <= JUMP_GAP) { b = b.slice(); b[0] = { x: f.x, y: f.y, c: "S" }; }
+  if (Math.hypot(f.x - l.x, f.y - l.y) <= JUMP_GAP) { b = b.slice(); b[0] = { x: f.x, y: f.y, c: "S", t: Math.hypot(f.x - l.x, f.y - l.y) > 10 ? 1 : 0 }; }
   return a.concat(b);
 }
 
@@ -1413,7 +1418,8 @@ function joinColumns(columns) {
     let col = columns.splice(k, 1)[0];
     if (rev) col = col.slice().reverse();
     const first = col[0];
-    out.push({ x: first[0], y: first[1], c: (!cur || Math.hypot(first[0] - cur[0], first[1] - cur[1]) > JUMP_GAP) ? "J" : "S" });
+    const hop = cur ? Math.hypot(first[0] - cur[0], first[1] - cur[1]) : 0;
+    out.push({ x: first[0], y: first[1], c: (!cur || hop > JUMP_GAP) ? "J" : "S", t: hop > 10 ? 1 : 0 });
     let prev = first;
     for (let i = 1; i < col.length; i++) {
       for (const q of splitLine(prev, col[i], SATIN_MAX)) out.push({ x: q[0], y: q[1], c: "S" });
@@ -1589,7 +1595,11 @@ function hasHole(lab, w, c) {
 
 function stitchesForComponent(lab, w, h, c, kind, angle, outline, spacing, outlineStyle, borderWidth, layers, isOutline, isStroke) {
   const ext = PULL_FILL / 2;
-  if (kind === "auto") kind = classify(lab, w, c);
+  if (kind === "auto") {
+    kind = classify(lab, w, c);
+    // a zigzag down the middle only suits a narrow stripe of colour; wider bent areas fan out at the corners, so fill them
+    if (kind === "satin-line" && !isOutline) { const { m, bw, bh } = cropMask(lab, w, c); if (thickness(m, bw, bh) > BAND_MAX) kind = "fill"; }
+  }
   if (isOutline && !isStroke && (kind === "run" || kind === "satin-line") && isBlob(lab, w, c)) kind = "fill";
   // a ring or border set to plain satin would zigzag across its hole: follow the band instead
   if (kind === "satin" && (isOutline || hasHole(lab, w, c))) kind = "satin-line";
@@ -1650,7 +1660,8 @@ function strokeWidths(m, w, h) {
   return { width: 2 * (sorted.length ? sorted[sorted.length >> 1] : 0), widest: 2 * mx };
 }
 
-const isDarkInk = c => !c || (0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]) < 70;
+const lum = c => 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+const isDarkInk = c => !c || lum(c) < 70;
 
 // Cleaning up specks must not paint a narrow gap black: that welds neighbouring dark shapes together (a window to
 // the frame beside it). Pixels of a real light-coloured area go back to their own colour; pinholes stay filled.
@@ -1723,6 +1734,7 @@ function segmentObjects(labels, w, h, bg, ncolors, outlineMode, centers, clear =
   const union = new Uint8Array(n);
   for (const m of masks.values()) for (let i = 0; i < n; i++) if (m[i]) union[i] = 1;
   const info = new Map(), outlineIds = new Set();
+  const darkest = centers ? Math.min(...[...masks.keys()].map(i => lum(centers[i]))) : 0;
   for (const [idx, m] of masks) {
     const sw = strokeWidths(m, w, h), dil = dilateSquare(m, w, h, 2);
     let ring = 0, touch = 0;
@@ -1730,7 +1742,8 @@ function segmentObjects(labels, w, h, bg, ncolors, outlineMode, centers, clear =
     const t = touch / Math.max(ring, 1);
     info.set(idx, { width: sw.width });
     // drawn outlines are line work in a dark ink; light or bright thin shapes (a collar, a nose) are fills
-    const dark = isDarkInk(centers && centers[idx]);
+    // only the darkest thread is line ink: a deep red or navy beside black is a fill, not an outline to chop up
+    const dark = isDarkInk(centers && centers[idx]) && (!centers || lum(centers[idx]) <= darkest + 12);
     if (outlineMode === "auto" && masks.size >= 2 && dark && (sw.widest <= OUTLINE_MAX || sw.width <= 30) && t >= OUTLINE_TOUCH) outlineIds.add(idx);
   }
 
@@ -1801,6 +1814,10 @@ const THIN_RUN = 10, THIN_SATIN = 25;
 function thinKind(lab, w, c) {
   const { m, bw, bh } = cropMask(lab, w, c), widest = strokeWidths(m, bw, bh).widest;
   if (widest > THIN_SATIN || c.area < 4 * widest * widest) return null;
+  if (widest > BAND_MAX) {   // an L or U of colour this wide fans out at its corners as a zigzag: fill it instead
+    const P = projectShape(lab, w, c);
+    if (c.area / (Math.max(P.amax - P.amin, 1) * Math.max(P.bmax - P.bmin, 1)) < 0.6) return null;
+  }
   return widest <= THIN_RUN ? "run" : "satin-line";
 }
 
@@ -1829,14 +1846,18 @@ function layerParts(mask, w, h, splits) {
   return out;
 }
 
-// the user's manual settings for one shape, matched by where it is and what colour it is
-function findEdit(edits, nx, ny, rgb) {
-  let best = null, bd = 0.035;
-  for (const e of edits || []) {
-    const d = Math.hypot(e.nx - nx, e.ny - ny), cd = Math.hypot(e.rgb[0] - rgb[0], e.rgb[1] - rgb[1], e.rgb[2] - rgb[2]);
-    if (d < bd && cd < 90) { bd = d; best = e; }
-  }
-  return best;
+// A point well inside a shape (0..1 of the picture). It identifies the shape: a manual setting is stored with this
+// point and applies only to the shape that contains it, never to neighbours that merely sit close by.
+function anchorOf(lab, w, h, c) {
+  const x0 = c.minX - 1, y0 = c.minY - 1, cw = c.maxX - c.minX + 3, ch = c.maxY - c.minY + 3, crop = new Uint8Array(cw * ch);
+  for (let y = c.minY; y <= c.maxY; y++) for (let x = c.minX; x <= c.maxX; x++) if (lab[y * w + x] === c.id) crop[(y - y0) * cw + x - x0] = 1;
+  const d = distMap(crop, cw, ch); let best = 0;
+  for (let i = 1; i < d.length; i++) if (d[i] > d[best]) best = i;
+  return [(best % cw + x0 + 0.5) / w, (((best / cw) | 0) + y0 + 0.5) / h];
+}
+function findEdit(edits, lab, w, h, c, rgb) {
+  return (edits || []).find(e => lab[Math.min(h - 1, (e.ny * h) | 0) * w + Math.min(w - 1, (e.nx * w) | 0)] === c.id &&
+    Math.hypot(e.rgb[0] - rgb[0], e.rgb[1] - rgb[1], e.rgb[2] - rgb[2]) < 90) || null;
 }
 
 // ---------- design check (rules of thumb, units are 0.1 mm) ----------
@@ -1913,12 +1934,12 @@ function buildDesign(rgba, w, h, opt) {
     const layerKind = (opt.overrides && opt.overrides[kcount + 1]) || dflt;
     // shapes of one colour are normally one thread; a shape marked "later" (1) or "last" (2) is split off into a thread of its own
     const grp = [0, 1, 2].map(() => ({ st: [], used: {}, mine: [], units: [] }));
-    for (const { lab, c, user } of layerParts(L.mask, w, h, L.outline ? opt.splits || [] : [])) {
+    for (const { lab, c, user } of layerParts(L.mask, w, h, (opt.splits || []).filter(s => s.rgb ? Math.hypot(s.rgb[0] - rgb[0], s.rgb[1] - rgb[1], s.rgb[2] - rgb[2]) < 90 : L.outline).map(s => s.poly || s))) {
       if (c.area < MIN_AREA) continue;
       const detail = user || (L.outline && isSolidDetail(c));
       const line = L.outline && !detail;   // a separated detail keeps its thread but is no longer treated as an outline
-      const id = objects.length, ed = findEdit(edits, c.cx / w, c.cy / h, rgb);
-      const obj = { id, rgb, cx: c.cx / w, cy: c.cy / h, area: c.area, outline: line, detail, kind: detail ? "auto" : layerKind, thread: 0, stitches: 0 };
+      const id = objects.length, ed = findEdit(edits, lab, w, h, c, rgb), [ax, ay] = anchorOf(lab, w, h, c);
+      const obj = { id, rgb, ax, ay, edit: ed, cx: c.cx / w, cy: c.cy / h, area: c.area, outline: line, detail, kind: detail ? "auto" : layerKind, thread: 0, stitches: 0 };
       const G = grp[ed && ed.later ? Math.min(2, ed.later) : 0]; obj.later = grp.indexOf(G);
       objects.push(obj); G.mine.push(obj);
       for (let y = c.minY; y <= c.maxY; y++) for (let x = c.minX; x <= c.maxX; x++) if (lab[y * w + x] === c.id) pick[y * w + x] = id;
@@ -2002,7 +2023,7 @@ function buildTestPatch(base, kind) {
     for (const L of d) {
       let M = byKey.get(L.ckey);
       if (!M) { M = { rgb: L.rgb.slice(), st: [], used: {}, key: merged.length + 1, ckey: L.ckey, later: 0, outline: false, objs: [], units: [], tag: L.knock ? "flattens loops (each square)" : "test patch", knock: !!L.knock }; byKey.set(L.ckey, M); merged.push(M); }
-      const moved = L.st.map(p => ({ x: p.x + dx, y: p.y + dy, c: p.c }));
+      const moved = L.st.map(p => ({ x: p.x + dx, y: p.y + dy, c: p.c, t: p.t }));
       if (moved.length) moved[0].c = "J";
       M.st = M.st.concat(moved);
       for (const k in L.used) M.used[k] = (M.used[k] || 0) + L.used[k];
@@ -2037,10 +2058,40 @@ function reverseRun(st) {
   const segs = []; let cur = null;
   for (const p of st) { if (p.c === "J" || !cur) { cur = []; segs.push(cur); } cur.push(p); }
   const out = [];
-  for (let i = segs.length - 1; i >= 0; i--) segs[i].slice().reverse().forEach((p, k) => out.push({ x: p.x, y: p.y, c: k === 0 ? "J" : "S" }));
+  for (let i = segs.length - 1; i >= 0; i--) segs[i].slice().reverse().forEach((p, k, r) => out.push({ x: p.x, y: p.y, c: k === 0 ? "J" : "S", t: k ? r[k - 1].t : 0 }));
   return out;
 }
 function countJumps(design) { let n = 0; for (const L of design) for (const p of L.st) if (p.c !== "S") n++; return n; }
+// Travel is only worth sewing when later stitching hides it. Anything that would still show on the finished piece
+// becomes a jump instead. "Later" means any thread sewn after it, so walk the design backwards, painting what covers what.
+const COVER_R = 2, TRAVEL_HIDDEN = 0.97, TRAVEL_SHORT = 10;   // thread half-width, share that must be covered, 1 mm
+function jumpUnlessHidden(design) {
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  for (const L of design) for (const p of L.st) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
+  if (x0 > x1) return;
+  x0 = Math.floor(x0) - 3; y0 = Math.floor(y0) - 3;
+  const w = Math.ceil(x1) - x0 + 4, h = Math.ceil(y1) - y0 + 4, cover = new Uint8Array(w * h);
+  const along = (a, b, f) => { const n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y))); for (let i = 0; i <= n; i++) f(Math.round(a.x + (b.x - a.x) * i / n) - x0, Math.round(a.y + (b.y - a.y) * i / n) - y0); };
+  const paint = (x, y) => { for (let dy = -COVER_R; dy <= COVER_R; dy++) for (let dx = -COVER_R; dx <= COVER_R; dx++) if (dx * dx + dy * dy <= COVER_R * COVER_R) cover[(y + dy) * w + x + dx] = 1; };
+  for (let li = design.length - 1; li >= 0; li--) {
+    const st = design[li].st, out = [];   // built back to front
+    for (let i = st.length - 1; i >= 0; i--) {
+      const p = st[i];
+      if (p.c === "S" && p.t && i > 0) {
+        let j = i; while (j > 0 && st[j].c === "S" && st[j].t) j--;   // st[j] is where this stretch of travel starts
+        let len = 0, seen = 0, hid = 0;
+        for (let k = j + 1; k <= i; k++) { len += Math.hypot(st[k].x - st[k - 1].x, st[k].y - st[k - 1].y); along(st[k - 1], st[k], (x, y) => { seen++; hid += cover[y * w + x]; }); }
+        if (len > TRAVEL_SHORT && hid < seen * TRAVEL_HIDDEN) out.push({ x: p.x, y: p.y, c: "J" });
+        else for (let k = i; k > j; k--) out.push(st[k]);
+        i = j + 1;
+        continue;
+      }
+      out.push(p);
+      if (p.c === "S" && i > 0) along(st[i - 1], p, paint);
+    }
+    design[li].st = out.reverse();
+  }
+}
 function planPaths(design, cfg) {
   const on = cfg.on, tm = cfg.travelMax || 0;
   design.planCfg = cfg;
@@ -2102,14 +2153,15 @@ function planPaths(design, cfg) {
       const st = k.r ? reverseRun(U[k.i].u.st) : U[k.i].u.st;
       const last = out.length ? out[out.length - 1] : null;
       if (last && tm > 0 && Math.hypot(last.x - st[0].x, last.y - st[0].y) <= tm) {
-        for (const q of splitLine([last.x, last.y], [st[0].x, st[0].y], FILL_STITCH)) out.push({ x: q[0], y: q[1], c: "S" });
+        for (const q of splitLine([last.x, last.y], [st[0].x, st[0].y], FILL_STITCH)) out.push({ x: q[0], y: q[1], c: "S", t: 1 });
         for (let i = 1; i < st.length; i++) out.push(st[i]);
       } else for (const p of st) out.push(p);
     }
     L.st = out; if (out.length) prev = out[out.length - 1];
   });
-  design.jumpsBefore = jb; design.jumpsAfter = countJumps(design);
   design.forEach(L => { if (L.st.length && L.st[0].c !== "J") L.st[0] = Object.assign({}, L.st[0], { c: "J" }); });
+  jumpUnlessHidden(design);
+  design.jumpsBefore = jb; design.jumpsAfter = countJumps(design);
 }
 
 function designStats(design) {
@@ -2408,12 +2460,16 @@ function drawThread(g, cw, ch, S) {
   g.translate(S * 1.2, S * 1.6); g.beginPath();
   for (const L of design) { if (L.hidden) continue; let prev = null; for (const p of L.st) { if (p.c === "S" && prev) g.lineTo(p.x * S, p.y * S); else g.moveTo(p.x * S, p.y * S); prev = p; } }
   g.stroke(); g.restore();
+  const jumps = $("vjumps").checked || $("hijumps").checked, travel = $("showtravel").checked;
+  let last = null;
   for (const L of design) { if (L.hidden) continue;
-    const base = L.rgb; let prev = null;
+    let prev = null;
     for (const p of L.st) {
+      const base = travel && p.t ? TRAVEL_RGB : L.rgb;
+      if (p.c === "J" && last && jumps) vidJump(g, S, L.rgb, last.x * S, last.y * S, p.x * S, p.y * S);
       if (p.c === "S" && prev) {
         const x0 = prev.x * S, y0 = prev.y * S, x1 = p.x * S, y1 = p.y * S;
-        if (x0 === x1 && y0 === y1) { prev = p; continue; }
+        if (x0 === x1 && y0 === y1) { prev = last = p; continue; }
         const a = Math.atan2(y1 - y0, x1 - x0), sheen = 0.5 + 0.5 * Math.cos(2 * (a - light)), v = rnd();
         const body = mix(base, sheen > 0.5 ? 255 : 0, Math.abs(sheen - 0.5) * 0.45 + (v - 0.5) * 0.12);
         const edge = mix(base, 0, 0.4);
@@ -2426,7 +2482,7 @@ function drawThread(g, cw, ch, S) {
         const nx = -Math.sin(a) * tw * 0.12, ny = Math.cos(a) * tw * 0.12;
         g.beginPath(); g.moveTo(x0 + nx, y0 + ny); g.lineTo(x1 + nx, y1 + ny); g.stroke();
       }
-      prev = p;
+      prev = last = p;
     }
   }
 }
@@ -2449,16 +2505,24 @@ function render(w, h) {
   $("thickrow").hidden = real;
   if (real) drawThread(g, cv.width, cv.height, S);
   else {
-  g.lineWidth = $("thick").checked ? 3.4 * S : 1.3; g.lineCap = "round"; g.lineJoin = "round";
-  for (const L of design) { if (L.hidden) continue;
-    g.strokeStyle = `rgb(${L.rgb[0]},${L.rgb[1]},${L.rgb[2]})`;
-    g.beginPath(); let prev = null;
-    for (const p of L.st) {
-      if (p.c === "S" && prev) g.lineTo(p.x * S, p.y * S); else g.moveTo(p.x * S, p.y * S);
-      prev = p;
+    g.lineWidth = $("thick").checked ? 3.4 * S : 1.3; g.lineCap = "round"; g.lineJoin = "round";
+    const jumps = $("vjumps").checked || $("hijumps").checked, travel = $("showtravel").checked;
+    let last = null;
+    for (const L of design) { if (L.hidden) continue;
+      const colour = `rgb(${L.rgb[0]},${L.rgb[1]},${L.rgb[2]})`;
+      g.strokeStyle = colour; g.beginPath(); let prev = null;
+      for (const p of L.st) {
+        const jump = p.c === "J" && last && jumps, lime = travel && p.t && p.c === "S" && prev;
+        if (jump || lime) {
+          g.stroke();
+          if (jump) vidJump(g, S, L.rgb, last.x * S, last.y * S, p.x * S, p.y * S);
+          else { g.save(); g.strokeStyle = TRAVEL_INK; g.beginPath(); g.moveTo(prev.x * S, prev.y * S); g.lineTo(p.x * S, p.y * S); g.stroke(); g.restore(); }
+          g.beginPath(); g.moveTo(p.x * S, p.y * S);
+        } else if (p.c === "S" && prev) g.lineTo(p.x * S, p.y * S); else g.moveTo(p.x * S, p.y * S);
+        prev = last = p;
+      }
+      g.stroke();
     }
-    g.stroke();
-  }
   }
   if (design.patch) drawPatchNumbers(g, S);
   $("sStitches").textContent = st.stitches.toLocaleString();
@@ -2636,7 +2700,7 @@ function refreshSelection() {
   if (selSig) {
     let bd = 0.05;
     for (const o of objs) {
-      const d = Math.hypot(o.cx - selSig.cx, o.cy - selSig.cy);
+      const d = Math.hypot(o.ax - selSig.ax, o.ay - selSig.ay);
       if (d < bd && colorDist(o.rgb, selSig.rgb) < 90) { bd = d; selId = o.id; }
     }
   }
@@ -2664,7 +2728,7 @@ function updatePanel() {
   $("objform").hidden = !o; $("objhint").hidden = !!o;
   if (!o) { shownSel = -1; return; }
   if (shownSel !== selId) { shownSel = selId; $("objbox").open = true; }   // picking a shape opens its section
-  const ed = findEdit(objectEdits, o.cx, o.cy, o.rgb);
+  const ed = o.edit;
   $("objchip").style.background = `rgb(${o.rgb.join(",")})`;
   $("objname").textContent = (o.outline ? "Outline " : "Shape ") + (o.id + 1) + (o.thread ? " (thread " + o.thread + ")" : "");
   $("objinfo").textContent = o.kind === "skip" ? "Not stitched." : `${o.stitches.toLocaleString()} stitches, stitched as ${o.kind}.`;
@@ -2677,11 +2741,11 @@ function updatePanel() {
 
 function editSelected(patch) {
   const o = design && design.objects ? design.objects[selId] : null; if (!o) return;
-  let ed = findEdit(objectEdits, o.cx, o.cy, o.rgb);
-  if (!ed) { ed = { nx: o.cx, ny: o.cy, rgb: o.rgb.slice() }; objectEdits.push(ed); }
+  let ed = objectEdits.includes(o.edit) ? o.edit : null;
+  if (!ed) { ed = o.edit = { nx: o.ax, ny: o.ay, rgb: o.rgb.slice() }; objectEdits.push(ed); }
   Object.assign(ed, patch);
   if (!ed.type && !ed.border && ed.angle == null && !ed.later) objectEdits = objectEdits.filter(e => e !== ed);
-  selSig = { cx: o.cx, cy: o.cy, rgb: o.rgb };
+  selSig = { ax: o.ax, ay: o.ay, rgb: o.rgb };
   schedule();
 }
 
@@ -2756,13 +2820,22 @@ function finishLoop() {
   const poly = loop; loop = null;
   if (!poly || !design || !design.pick) return;
   const w = design.w, h = design.h;
-  let area = 0, already = 0;
-  for (let i = 0; i < w * h && area < MIN_AREA; i++) {
-    const id = design.pick[i];
-    if (id >= 0 && insidePoly((i % w + 0.5) / w, (((i / w) | 0) + 0.5) / h, poly)) { if (design.objects[id].outline) area++; else if (design.objects[id].detail) already++; }
+  const inside = design.objects.map(() => 0), total = design.objects.map(() => 0);
+  for (let i = 0; i < w * h; i++) {
+    const id = design.pick[i]; if (id < 0) continue;
+    total[id]++; if (insidePoly((i % w + 0.5) / w, (((i / w) | 0) + 0.5) / h, poly)) inside[id]++;
   }
-  if (area < MIN_AREA) { drawSelection(); splitSay(already >= MIN_AREA ? "That shape is already separate. Tap Cancel, then tap it to change it." : "No outline found inside that loop. Draw it around the whole detail."); return; }
-  splits.push(poly); setSplitting(false); showUndo();
+  // the shape to cut is the one with the most inside the loop that also carries on outside it
+  let cut = null, whole = false;
+  design.objects.forEach((o, id) => {
+    if (inside[id] < MIN_AREA) return;
+    if (inside[id] >= total[id] * 0.98) whole = true;
+    else if (!cut || inside[id] > inside[cut.id]) cut = o;
+  });
+  // a small piece that is wholly inside an outline loop still needs to stop being treated as line work
+  if (!cut) cut = design.objects.find((o, id) => o.outline && inside[id] >= MIN_AREA) || null;
+  if (!cut) { drawSelection(); splitSay(whole ? "That shape is already separate. Tap Cancel, then tap it to change it." : "Nothing to separate inside that loop. Draw it around the whole detail."); return; }
+  splits.push({ poly, rgb: cut.rgb.slice() }); setSplitting(false); showUndo();
   splitSay("Separated. Tap the detail to choose how it is stitched.");
   convert();
 }
@@ -2782,7 +2855,7 @@ function pickAt(e) {
     }
   }
   if (id < 0) { selSig = null; selId = -1; drawSelection(); updatePanel(); return; }
-  const o = design.objects[id]; selSig = { cx: o.cx, cy: o.cy, rgb: o.rgb }; selId = id; drawSelection(); updatePanel();
+  const o = design.objects[id]; selSig = { ax: o.ax, ay: o.ay, rgb: o.rgb }; selId = id; drawSelection(); updatePanel();
 }
 
 // ----- sewing video: replays the stitches in sewing order at 1x to 10x real time -----
@@ -2802,17 +2875,17 @@ function vidInfo() {
 
 function vidBuild() {
   const per = 60 / +$("vspm").value, pause = +$("vpause").value;
-  const rx = [], ry = [], rc = [], rl = [], cum = [];
+  const rx = [], ry = [], rc = [], rl = [], rv = [], cum = [];
   let t = 0, lx = null, ly = null;
   design.forEach((L, li) => {
-    if (li > 0) { t += pause; rx.push(0); ry.push(0); rc.push("P"); rl.push(li); cum.push(t); }
+    if (li > 0) { t += pause; rv.push(0); rx.push(0); ry.push(0); rc.push("P"); rl.push(li); cum.push(t); }
     for (const p of L.st) {
       // a jump moves the hoop without stitching: about 0.3 s plus the distance at 150 mm/s (units are 0.1 mm)
       t += (p.c === "J" && lx !== null) ? 0.3 + Math.hypot(p.x - lx, p.y - ly) / 10 / 150 : per;
-      rx.push(p.x); ry.push(p.y); rc.push(p.c); rl.push(li); cum.push(t); lx = p.x; ly = p.y;
+      rv.push(p.t || 0); rx.push(p.x); ry.push(p.y); rc.push(p.c); rl.push(li); cum.push(t); lx = p.x; ly = p.y;
     }
   });
-  Object.assign(vid, { rx, ry, rc, rl, cum, total: t, recs: true });
+  Object.assign(vid, { rx, ry, rc, rl, rv, cum, total: t, recs: true });
 }
 
 function vidPrepare() {
@@ -2858,18 +2931,20 @@ function vidCount(t) {
 // the last real record before i (skips the thread-change pauses)
 function vidPrev(i) { let k = i - 1; while (k >= 0 && vid.rc[k] === "P") k--; return k; }
 
-// a jump is the loose thread between two areas: drawn thin and dashed in the thread's colour
+// a jump is the loose thread between two areas: drawn thin and dashed in the thread's colour, or solid bright pink
+const JUMP_INK = "#ff1493", TRAVEL_INK = "#39ff14", TRAVEL_RGB = [57, 255, 20];
 function vidJump(g, S, rgb, x0, y0, x1, y1) {
-  g.save(); g.lineCap = "round"; g.setLineDash([7 * S, 5 * S]); g.lineWidth = Math.max(2, 1.8 * S);
-  g.strokeStyle = `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0.95)`;
+  const hi = $("hijumps").checked;
+  g.save(); g.lineCap = "round"; g.setLineDash(hi ? [] : [7 * S, 5 * S]); g.lineWidth = Math.max(2, 1.8 * S);
+  g.strokeStyle = hi ? JUMP_INK : `rgba(${rgb[0]},${rgb[1]},${rgb[2]},0.95)`;
   g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke(); g.restore();
 }
 
 function vidDrawTo(n) {
-  const S = vid.S, g = vid.off.getContext("2d"), jumps = $("vjumps").checked;
+  const S = vid.S, g = vid.off.getContext("2d"), jumps = $("vjumps").checked || $("hijumps").checked, travel = $("showtravel").checked;
   if (n < vid.drawn) { g.clearRect(0, 0, vid.off.width, vid.off.height); vid.drawn = 0; }
   for (let i = vid.drawn; i < n; i++) {
-    if (vid.rc[i] === "S" && i > 0 && vid.rc[i - 1] !== "P") vidSeg(g, S, design[vid.rl[i]].rgb, vid.rx[i - 1] * S, vid.ry[i - 1] * S, vid.rx[i] * S, vid.ry[i] * S, i);
+    if (vid.rc[i] === "S" && i > 0 && vid.rc[i - 1] !== "P") vidSeg(g, S, travel && vid.rv[i] ? TRAVEL_RGB : design[vid.rl[i]].rgb, vid.rx[i - 1] * S, vid.ry[i - 1] * S, vid.rx[i] * S, vid.ry[i] * S, i);
     else if (vid.rc[i] === "J" && jumps) { const k = vidPrev(i); if (k >= 0) vidJump(g, S, design[vid.rl[i]].rgb, vid.rx[k] * S, vid.ry[k] * S, vid.rx[i] * S, vid.ry[i] * S); }
   }
   vid.drawn = n;
@@ -2884,7 +2959,7 @@ function vidShow() {
     const k = vidPrev(n), t0 = n > 0 ? vid.cum[n - 1] : 0, f = Math.max(0, Math.min(1, (vid.t - t0) / Math.max(1e-6, vid.cum[n] - t0)));
     const x0 = vid.rx[k] * S, y0 = vid.ry[k] * S, x1 = vid.rx[n] * S, y1 = vid.ry[n] * S;
     nx = x0 + (x1 - x0) * f; ny = y0 + (y1 - y0) * f; jumping = true;
-    if ($("vjumps").checked) vidJump(g, S, design[vid.rl[n]].rgb, x0, y0, nx, ny);
+    if ($("vjumps").checked || $("hijumps").checked) vidJump(g, S, design[vid.rl[n]].rgb, x0, y0, nx, ny);
   } else if (n > 0 && n <= vid.rx.length) {
     let i = n - 1; while (i > 0 && vid.rc[i] === "P") i--;
     nx = vid.rx[i] * S; ny = vid.ry[i] * S;
@@ -3070,13 +3145,16 @@ $("olater").addEventListener("change", () => editSelected({ later: +$("olater").
 $("oangle").addEventListener("input", () => { $("oangleV").textContent = $("oangle").value + "\u00b0"; editSelected({ angle: +$("oangle").value }); });
 $("oreset").addEventListener("click", () => {
   const o = design && design.objects ? design.objects[selId] : null; if (!o) return;
-  const ed = findEdit(objectEdits, o.cx, o.cy, o.rgb);
-  if (ed) objectEdits = objectEdits.filter(e => e !== ed);
+  if (o.edit) { objectEdits = objectEdits.filter(e => e !== o.edit); o.edit = null; }
   schedule();
 });
 $("vplay").addEventListener("click", () => { if (vid.playing) { vid.playing = false; $("vplay").textContent = "Play"; } else vidPlay(); });
 $("vrec").addEventListener("click", vidRecord);
-$("vjumps").addEventListener("change", () => { if (vid.cum && design && design.length) { vidDrawTo(0); vidSeek(vid.t); } });
+for (const id of ["vjumps", "hijumps", "showtravel"]) $(id).addEventListener("change", () => {   // both viewers follow these
+  if (!design || !design.length) return;
+  render(design.w, design.h); drawSelection();
+  if (vid.cum) { vidDrawTo(0); vidSeek(vid.t); }
+});
 $("vscrub").addEventListener("input", () => { vid.playing = false; $("vplay").textContent = "Play"; if (vid.design !== design) vidReset(); vidSeek(+$("vscrub").value / 1000 * vid.total); });
 $("vspeed").addEventListener("input", () => { $("vspeedV").textContent = $("vspeed").value + "x real time"; vidInfo(); });
 for (const id of ["vspm", "vpause"]) $(id).addEventListener("input", () => {
@@ -3107,6 +3185,7 @@ $("patchkind").addEventListener("change", () => { if (patchKind) startPatch(); }
 $("resetorder").addEventListener("click", () => { threadOrder = []; convert(); });
 $("pstyle").addEventListener("change", () => { if (design && design.length) render(design.w, design.h); });
 $("thick").addEventListener("change", () => { if (design && design.length) render(design.w, design.h); });
+
 $("file").addEventListener("change", e => loadFile(e.target.files[0]));
 $("sample").addEventListener("click", () => { patchKind = null; overrides = {}; threadOrder = []; objectEdits = []; splits = []; showUndo(); setSplitting(false); fitZoom(); selSig = null; src = makeSample(); srcName = "flower"; $("srcname").textContent = "Using: sample flower"; convert(); });
 $("fabrics").addEventListener("click", e => {
