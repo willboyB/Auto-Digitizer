@@ -341,6 +341,20 @@
   /* header without pictures */
   .mast { grid-template-columns: minmax(0, 1fr); min-height: 0; }
   .mast > .txt { padding-right: 0; }
+
+  /* save, defaults and layout editor */
+  #projbox .btns2 { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+  #projbox .btns2 .btn, #projbox .btns2 .file-btn { min-height: 44px; white-space: normal; text-align: center; max-width: 100%; }
+  #projbox .btns2 { min-width: 0; }
+  /* every numbered section is its own card */
+  .panel.steps { background: none; border: 0; box-shadow: none; padding: 0; gap: 16px; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .steps details.step { background: var(--surface) var(--grain); border: 1px solid var(--hair); border-radius: 6px; padding: 16px 18px; box-shadow: 0 10px 22px -18px rgba(0, 0, 0, 0.5); }
+  .steps details.step::before { display: none; }
+  .steps details.step[open] { background: var(--surface) var(--grain); }
+  .steps > * { min-width: 0; }
+  .steps > .details { display: contents; }
+  .stepbody { grid-template-columns: minmax(0, 1fr); }
+  .lay-hide { display: none !important; }
 </style>
 
 <div class="petals" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span></div>
@@ -399,6 +413,7 @@
 
   <div class="grid">
     <section class="panel steps" aria-label="Settings">
+
       <details class="step" open>
         <summary><span class="num">1</span>Drawing and size</summary>
         <div class="stepbody">
@@ -680,6 +695,16 @@
         </div>
       </details>
       </div>
+          <details class="step" id="projbox">
+        <summary><span class="num">8</span>Save your project</summary>
+        <div class="stepbody">
+          <div class="row">
+            <p class="hint" id="pAuto">Your drawing, settings and shape edits save themselves on this device and come back when you reopen the page.</p>
+            <div class="btns2"><button class="btn" id="pSave" type="button">Save project file</button><label class="file-btn">Open a project file<input id="pOpen" type="file" accept=".json,application/json"></label><button class="btn" id="pReset" type="button">Start over</button></div>
+            <p class="hint" id="pMsg" aria-live="polite"></p>
+          </div>
+        </div>
+      </details>
     </section>
 
     <section class="panel preview" aria-label="Stitch preview">
@@ -1408,11 +1433,51 @@ function grad(a) {
 }
 
 // the needle visits the nearest column next, reversing it if its far end is closer
-function joinColumns(columns) {
+// breadth-first walk along a thin line (skeleton) from a point: distance to every skeleton pixel, up to a limit
+function skWalk(sk, cw, ch, sx, sy, limit) {
+  const dist = new Int32Array(sk.length).fill(-1), par = new Int32Array(sk.length).fill(-1), q = [];
+  let best = -1, bd = 1e9;
+  for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {   // snap to the nearest line pixel
+    const x = Math.round(sx) + dx, y = Math.round(sy) + dy;
+    if (x >= 0 && y >= 0 && x < cw && y < ch && sk[y * cw + x] && dx * dx + dy * dy < bd) { bd = dx * dx + dy * dy; best = y * cw + x; }
+  }
+  if (best < 0) return null;
+  dist[best] = 0; q.push(best);
+  for (let h = 0; h < q.length; h++) {
+    const i = q[h]; if (dist[i] >= limit) continue;
+    const x = i % cw, y = (i / cw) | 0;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      if (!dx && !dy) continue;
+      const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= cw || yy >= ch) continue;
+      const j = yy * cw + xx; if (!sk[j] || dist[j] >= 0) continue;
+      dist[j] = dist[i] + 1; par[j] = i; q.push(j);
+    }
+  }
+  return { dist, par, start: best };
+}
+// ctx = { sk, cw, ch, x0, y0 }: when a line drawing has branches, walk back along the stitched line instead of jumping
+function joinColumns(columns, ctx) {
   const out = []; let cur = null;
   while (columns.length) {
-    let k = 0, rev = false;
-    if (cur) {
+    let k = 0, rev = false, walk = null, hit = -1;
+    if (cur && ctx) {
+      walk = skWalk(ctx.sk, ctx.cw, ctx.ch, cur[0] - ctx.x0, cur[1] - ctx.y0, TRAVEL_MAX_PATH);
+      if (walk) {
+        let bd = Infinity;
+        columns.forEach((col, j) => {
+          for (const [r, e] of [[false, col[0]], [true, col[col.length - 1]]]) {
+            const ex = Math.round(e[0] - ctx.x0), ey = Math.round(e[1] - ctx.y0); let d = -1, at = -1;
+            for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {   // the line pixel next to this end
+              const x = ex + dx, y = ey + dy; if (x < 0 || y < 0 || x >= ctx.cw || y >= ctx.ch) continue;
+              const i = y * ctx.cw + x; if (walk.dist[i] >= 0 && (d < 0 || walk.dist[i] < d)) { d = walk.dist[i]; at = i; }
+            }
+            if (d >= 0 && d < bd) { bd = d; k = j; rev = r; hit = at; }
+          }
+        });
+        if (hit < 0) walk = null;
+      }
+    }
+    if (cur && !walk) {
       let best = Infinity;
       columns.forEach((col, j) => {
         for (const [r, e] of [[false, col[0]], [true, col[col.length - 1]]]) {
@@ -1425,7 +1490,12 @@ function joinColumns(columns) {
     if (rev) col = col.slice().reverse();
     const first = col[0];
     const hop = cur ? Math.hypot(first[0] - cur[0], first[1] - cur[1]) : 0;
-    out.push({ x: first[0], y: first[1], c: (!cur || hop > JUMP_GAP) ? "J" : "S", t: hop > 10 ? 1 : 0 });
+    if (walk && hit >= 0 && hop > JUMP_GAP) {   // retrace the line from where we are to the start of the next piece
+      const route = []; for (let i = hit; i >= 0 && i !== walk.start; i = walk.par[i]) route.push([i % ctx.cw + ctx.x0, ((i / ctx.cw) | 0) + ctx.y0]);
+      route.reverse(); let last = cur;
+      for (const q of route) if (Math.hypot(q[0] - last[0], q[1] - last[1]) >= RUN_STITCH * 0.8) { out.push({ x: q[0], y: q[1], c: "S" }); last = q; }
+      out.push({ x: first[0], y: first[1], c: "S" });
+    } else out.push({ x: first[0], y: first[1], c: (!cur || hop > JUMP_GAP) ? "J" : "S", t: hop > 10 ? 1 : 0 });
     let prev = first;
     for (let i = 1; i < col.length; i++) {
       for (const q of splitLine(prev, col[i], SATIN_MAX)) out.push({ x: q[0], y: q[1], c: "S" });
@@ -1470,7 +1540,8 @@ function centerRunStitches(lab, w, c) {
   const crop = new Uint8Array(cw * ch);
   for (let y = c.minY; y <= c.maxY; y++) for (let x = c.minX; x <= c.maxX; x++) if (lab[y * w + x] === c.id) crop[(y - y0) * cw + x - x0] = 1;
   const columns = [];
-  for (const path of tracePaths(skeletonize(crop, cw, ch), cw, ch)) {
+  const skel = skeletonize(crop, cw, ch);
+  for (const path of tracePaths(skel, cw, ch)) {
     if (path.length < 4) continue;
     const px = smooth(path.map(i => i % cw)), py = smooth(path.map(i => (i / cw) | 0)), arc = [0];
     for (let i = 1; i < px.length; i++) arc.push(arc[i - 1] + Math.hypot(px[i] - px[i - 1], py[i] - py[i - 1]));
@@ -1481,7 +1552,7 @@ function centerRunStitches(lab, w, c) {
     const xr = interp(t, arc, px), yr = interp(t, arc, py);
     columns.push(t.map((_, i) => [xr[i] + x0, yr[i] + y0]));
   }
-  return columns.length ? joinColumns(columns) : null;
+  return columns.length ? joinColumns(columns, { sk: skel, cw, ch, x0, y0 }) : null;
 }
 
 // satin border: follows every edge of the shape and stitches inward up to `width`
@@ -1609,7 +1680,7 @@ function stitchesForComponent(lab, w, h, c, kind, angle, outline, spacing, outli
   if (isOutline && !isStroke && (kind === "run" || kind === "satin-line") && isBlob(lab, w, c)) kind = "fill";
   // a ring or border set to plain satin would zigzag across its hole: follow the band instead
   if (kind === "satin" && (isOutline || hasHole(lab, w, c))) kind = "satin-line";
-  let st = [];
+  let st = [], split = 0;
   if (kind === "fill") st = fillLayered(lab, w, c, angle, spacing, layers, ext);
   else if (kind === "cross") st = fillAngled(lab, w, c, angle, spacing * 2).concat(fillAngled(lab, w, c, angle + 90, spacing * 2));
   else if (kind === "satin") st = satinStitches(lab, w, c);
@@ -1620,10 +1691,11 @@ function stitchesForComponent(lab, w, h, c, kind, angle, outline, spacing, outli
   // borders: always for "run" (it is the whole stitch), optional for fills, never for satin or satin line
   if (kind === "run") st = runPasses(isOutline ? (centerRunStitches(lab, w, c) || contourOutlines(lab, w, h, c)) : st.concat(contourOutlines(lab, w, h, c)), RUN_PASSES);
   else if (outline && (kind === "fill" || kind === "cross")) {
+    split = st.length;   // where the border starts: the planner orders the fill and each border loop on their own
     if (outlineStyle === "satin") { const last = st[st.length - 1]; st = st.concat(satinBorder(lab, w, h, c, borderWidth || 20, last ? [last.x, last.y] : null)); }
     else st = st.concat(runPasses(contourOutlines(lab, w, h, c), RUN_PASSES));
   }
-  return { st, kind };
+  return { st, kind, split };
 }
 
 // just the border of one shape (used when borders are sewn in their own black thread)
@@ -1983,7 +2055,10 @@ function buildDesign(rgba, w, h, opt) {
       obj.kind = r.kind; obj.stitches = r.st.filter(p => p.c === "S").length;
       G.st = G.st.concat(r.st); G.used[r.kind] = (G.used[r.kind] || 0) + 1;
       // one shape's stitches: the path planner may reorder these, and may sew one backwards when that is safe (not a fill with a border on top)
-      if (r.st.length) G.units.push({ st: r.st, rev: ["run", "satin-line", "satin"].includes(r.kind) || ((r.kind === "fill" || r.kind === "cross") && !border) });
+      if (r.st.length) {
+        if (r.split > 0 && r.split < r.st.length) { G.units.push({ st: r.st.slice(0, r.split), rev: true }, { st: r.st.slice(r.split), rev: true }); }   // fill, then its border loops
+        else G.units.push({ st: r.st, rev: ["run", "satin-line", "satin"].includes(r.kind) || ((r.kind === "fill" || r.kind === "cross") && !border) });
+      }
     }
     grp.forEach((G, g) => {
       if (!G.st.length) return;
@@ -2015,7 +2090,7 @@ function buildDesign(rgba, w, h, opt) {
     if (kst.length) design.unshift({ rgb: best.rgb.slice(), st: kst, used: { knockdown: 1 }, key: "kd", ckey: -1, knock: true, outline: false, objs: [], units: [{ st: kst, rev: true }], tag: "flattens towel loops" });
   }
   applyThreadOrder(design, opt.order);
-  planPaths(design, { on: opt.pathPlan !== false, travelMax: opt.travelMax == null ? 20 : opt.travelMax });
+  planPaths(design, { on: opt.pathPlan !== false, travelMax: opt.travelMax == null ? 20 : opt.travelMax, rowGap: opt.spacing / dens });
   design.objects = objects; design.pick = pick; design.w = w; design.h = h;
   return design;
 }
@@ -2096,22 +2171,27 @@ function countJumps(design) { let n = 0; for (const L of design) for (const p of
 // Travel is only worth sewing when later stitching hides it. Anything that would still show on the finished piece
 // becomes a jump instead. "Later" means any thread sewn after it, so walk the design backwards, painting what covers what.
 const COVER_R = 2, TRAVEL_HIDDEN = 0.97, TRAVEL_SHORT = 10;   // thread half-width, share that must be covered, 1 mm
-function jumpUnlessHidden(design) {
+function jumpUnlessHidden(design, rowGap) {
+  // a stitch lying between the rows of a fill (rows are `rowGap` apart) is hidden by that fill
+  const HR = Math.max(COVER_R, Math.min(6, Math.ceil((rowGap || 0) / 2) + 1));
   let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
   for (const L of design) for (const p of L.st) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
   if (x0 > x1) return;
   x0 = Math.floor(x0) - 3; y0 = Math.floor(y0) - 3;
   const w = Math.ceil(x1) - x0 + 4, h = Math.ceil(y1) - y0 + 4, cover = new Uint8Array(w * h);
   const along = (a, b, f) => { const n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y))); for (let i = 0; i <= n; i++) f(Math.round(a.x + (b.x - a.x) * i / n) - x0, Math.round(a.y + (b.y - a.y) * i / n) - y0); };
-  const paint = (x, y) => { for (let dy = -COVER_R; dy <= COVER_R; dy++) for (let dx = -COVER_R; dx <= COVER_R; dx++) if (dx * dx + dy * dy <= COVER_R * COVER_R) cover[(y + dy) * w + x + dx] = 1; };
+  const paint = (x, y) => { for (let dy = -HR; dy <= HR; dy++) for (let dx = -HR; dx <= HR; dx++) if (dx * dx + dy * dy <= HR * HR) cover[(y + dy) * w + x + dx] = 1; };
   for (let li = design.length - 1; li >= 0; li--) {
     const st = design[li].st, out = [];   // built back to front
+    // thread of the same colour already lying there hides a travel stitch just as well as a later layer would
+    const own = new Uint8Array(w * h);
+    for (let k = 1; k < st.length; k++) if (st[k].c === "S" && !st[k].t) along(st[k - 1], st[k], (x, y) => { for (let dy = -HR; dy <= HR; dy++) for (let dx = -HR; dx <= HR; dx++) if (dx * dx + dy * dy <= HR * HR) own[(y + dy) * w + x + dx] = 1; });
     for (let i = st.length - 1; i >= 0; i--) {
       const p = st[i];
       if (p.c === "S" && p.t && i > 0) {
         let j = i; while (j > 0 && st[j].c === "S" && st[j].t) j--;   // st[j] is where this stretch of travel starts
         let len = 0, seen = 0, hid = 0;
-        for (let k = j + 1; k <= i; k++) { len += Math.hypot(st[k].x - st[k - 1].x, st[k].y - st[k - 1].y); along(st[k - 1], st[k], (x, y) => { seen++; hid += cover[y * w + x]; }); }
+        for (let k = j + 1; k <= i; k++) { len += Math.hypot(st[k].x - st[k - 1].x, st[k].y - st[k - 1].y); along(st[k - 1], st[k], (x, y) => { seen++; hid += cover[y * w + x] | own[y * w + x]; }); }
         if (len > TRAVEL_SHORT && hid < seen * TRAVEL_HIDDEN) out.push({ x: p.x, y: p.y, c: "J" });
         else for (let k = i; k > j; k--) out.push(st[k]);
         i = j + 1;
@@ -2123,67 +2203,117 @@ function jumpUnlessHidden(design) {
     design[li].st = out.reverse();
   }
 }
+const TRY_TRAVEL = 150;   // 15 mm
 function planPaths(design, cfg) {
   const on = cfg.on, tm = cfg.travelMax || 0;
   design.planCfg = cfg;
   const asIs = L => { const o = []; for (const u of L.units) for (const p of u.st) o.push(p); return o; };
   const before = design.map(asIs);
   const cost = (a, b) => { const d = Math.hypot(a.x - b.x, a.y - b.y); return (tm > 0 && d <= tm) ? d * 0.3 : 40 + d; };
+  const planStart = Date.now();
   let prev = null, jb = 0;
   for (const rec of before) for (const p of rec) if (p.c !== "S") jb++;
   design.forEach((L, li) => {
-    const U = L.units.map(u => ({ u, s: u.st[0], e: u.st[u.st.length - 1] }));
+    // a stroke with inner jumps is ordered as separate strokes; closed loops can be entered anywhere
+    const parts = [];
+    for (const u of on ? L.units : []) {
+      if (!u.rev) { parts.push(u); continue; }
+      let seg = null;
+      for (const p of u.st) { if (p.c === "J" || !seg) { seg = []; parts.push({ st: seg, rev: true }); } seg.push(p); }
+    }
+    const U = parts.filter(u => u.st.length > 1).map(u => {
+      const first = u.st[0], last = u.st[u.st.length - 1];
+      const loop = u.rev && u.st.length >= 8 && Math.hypot(first.x - last.x, first.y - last.y) <= 4 && u.st.every((p, i) => !i || p.c === "S");
+      return { st: u.st.map((p, i) => i ? p : Object.assign({}, p, { c: "J" })), rev: u.rev, s: first, e: last, loop };
+    });
     const n = U.length;
-    if (!on || n === 0) { L.st = before[li]; if (L.st.length) prev = L.st[L.st.length - 1]; return; }
-    const S = (k) => k.r ? U[k.i].e : U[k.i].s, E = (k) => k.r ? U[k.i].s : U[k.i].e;
-    const total = seq => { let t = prev ? cost(prev, S(seq[0])) : 0; for (let i = 1; i < seq.length; i++) t += cost(E(seq[i - 1]), S(seq[i])); return t; };
-    // nearest neighbour, from the previous thread's last point or from every possible first shape
+    if (n === 0) { L.st = before[li]; if (L.st.length) prev = L.st[L.st.length - 1]; return; }
+    const Sp = k => k.r ? U[k.i].e : U[k.i].s, Ep = k => k.r ? U[k.i].s : U[k.i].e;
+    const cc = (a, b) => (a && b) ? cost(a, b) : 0;
+    const canFlip = k => U[k.i].rev;
+    const deadline = Date.now() + (Date.now() - planStart > 1500 ? 30 : 300);   // keep the page responsive: about 1.5 s for the whole design
+    // nearest neighbour from a given first shape (or from the previous thread's last point)
     const nn = first => {
-      const used = new Uint8Array(n), seq = []; let at = null;
-      const take = k => { used[k.i] = 1; seq.push(k); at = E(k); };
+      const used = new Uint8Array(n), seq = []; let at = prev;
+      const take = k => { used[k.i] = 1; seq.push(k); at = Ep(k); };
       if (first) take(first);
       while (seq.length < n) {
         let best = null, bc = Infinity;
-        for (let i = 0; i < n; i++) if (!used[i]) for (const r of (U[i].u.rev ? [0, 1] : [0])) {
-          const k = { i, r }, c = at ? cost(at, S(k)) : (prev ? cost(prev, S(k)) : 0);
+        for (let i = 0; i < n; i++) if (!used[i]) for (const r of (U[i].rev ? [0, 1] : [0])) {
+          const k = { i, r }, c = cc(at, Sp(k));
           if (c < bc) { bc = c; best = k; }
         }
         take(best);
       }
       return seq;
     };
+    const total = seq => { let t = cc(prev, Sp(seq[0])); for (let i = 1; i < seq.length; i++) t += cc(Ep(seq[i - 1]), Sp(seq[i])); return t; };
     let seq;
     if (prev || n === 1) seq = nn(null);
-    else {
+    else {   // no start point yet: try several first shapes (the extreme ones, or all of them when there are few)
+      const cand = new Set();
+      if (n <= 40) for (let i = 0; i < n; i++) cand.add(i);
+      else {
+        const by = f => { let b = 0; for (let i = 1; i < n; i++) if (f(U[i].s) < f(U[b].s)) b = i; return b; };
+        cand.add(by(q => q.x)); cand.add(by(q => -q.x)); cand.add(by(q => q.y)); cand.add(by(q => -q.y));
+      }
       let bt = Infinity;
-      for (let i = 0; i < n; i++) for (const r of (U[i].u.rev ? [0, 1] : [0])) { const q = nn({ i, r }), t = total(q); if (t < bt) { bt = t; seq = q; } }
+      for (const i of cand) for (const r of (U[i].rev ? [0, 1] : [0])) { const q = nn({ i, r }), t = total(q); if (t < bt) { bt = t; seq = q; } }
     }
-    // improve: reverse a stretch (2-opt) and move one shape elsewhere (or-opt), until nothing gets shorter
-    if (n >= 3 && n <= 120) {
-      let cur = total(seq), improved = true, rounds = 0;
-      while (improved && rounds++ < 30) {
+    // local search with constant-time cost changes: reverse a stretch (2-opt) and move 1 to 3 shapes elsewhere (or-opt)
+    const improve = () => {
+      let improved = true, rounds = 0;
+      while (improved && rounds++ < 60 && Date.now() < deadline) {
         improved = false;
-        for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
-          const mid = seq.slice(i, j + 1);
-          if (mid.some(k => !U[k.i].u.rev)) continue;
-          const cand = seq.slice(0, i).concat(mid.reverse().map(k => ({ i: k.i, r: k.r ^ 1 })), seq.slice(j + 1));
-          const t = total(cand); if (t < cur - 1e-6) { seq = cand; cur = t; improved = true; }
+        const bad = new Int32Array(n + 1); for (let i = 0; i < n; i++) bad[i + 1] = bad[i] + (canFlip(seq[i]) ? 0 : 1);
+        for (let i = 0; i < n && !improved; i++) for (let j = i + 1; j < n; j++) {
+          if (bad[j + 1] - bad[i]) break;   // a shape that cannot be sewn backwards is in the way
+          const A = i > 0 ? Ep(seq[i - 1]) : prev, B = Sp(seq[i]), C = Ep(seq[j]), D = j < n - 1 ? Sp(seq[j + 1]) : null;
+          if (cc(A, C) + cc(B, D) < cc(A, B) + cc(C, D) - 1e-6) {
+            seq = seq.slice(0, i).concat(seq.slice(i, j + 1).reverse().map(k => ({ i: k.i, r: k.r ^ 1 })), seq.slice(j + 1));
+            improved = true; break;
+          }
         }
-        for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
-          if (i === j) continue;
-          const k = seq[i], rest = seq.slice(0, i).concat(seq.slice(i + 1));
-          for (const r of (U[k.i].u.rev ? [0, 1] : [k.r])) {
-            const cand = rest.slice(0, j).concat([{ i: k.i, r }], rest.slice(j));
-            const t = total(cand); if (t < cur - 1e-6) { seq = cand; cur = t; improved = true; break; }
+        for (let m = 1; m <= 3 && !improved; m++) for (let i = 0; i + m <= n && !improved; i++) {
+          const seg = seq.slice(i, i + m), flip = seg.every(canFlip);
+          const Lp = i > 0 ? Ep(seq[i - 1]) : prev, Rp = i + m < n ? Sp(seq[i + m]) : null, sS = Sp(seg[0]), sE = Ep(seg[m - 1]);
+          const gain = cc(Lp, sS) + cc(sE, Rp) - cc(Lp, Rp);
+          for (let q = -1; q < n; q++) {
+            if (q >= i - 1 && q <= i + m - 1) continue;
+            const P = q >= 0 ? Ep(seq[q]) : prev, Nx = q + 1 < n ? Sp(seq[q + 1]) : null, base = cc(P, Nx);
+            const fwd = cc(P, sS) + cc(sE, Nx) - base, bwd = flip ? cc(P, sE) + cc(sS, Nx) - base : Infinity;
+            if (Math.min(fwd, bwd) < gain - 1e-6) {
+              const put = bwd < fwd ? seg.slice().reverse().map(k => ({ i: k.i, r: k.r ^ 1 })) : seg;
+              const rest = seq.slice(0, i).concat(seq.slice(i + m)), at = q > i ? q - m + 1 : q + 1;
+              seq = rest.slice(0, at).concat(put, rest.slice(at));
+              improved = true; break;
+            }
           }
         }
       }
-    }
+    };
+    // choose where to enter each closed loop: the point that makes the trip from the last shape and on to the next shortest
+    const rotate = () => {
+      let moved = false;
+      seq.forEach((k, p) => {
+        const u = U[k.i]; if (!u.loop) return;
+        const A = p > 0 ? Ep(seq[p - 1]) : prev, D = p < n - 1 ? Sp(seq[p + 1]) : null;
+        if (!A && !D) return;
+        let bk = 0, bc = cc(A, u.s) + cc(u.s, D);
+        for (let q = 1; q < u.st.length - 1; q++) { const c = cc(A, u.st[q]) + cc(u.st[q], D); if (c < bc - 1e-6) { bc = c; bk = q; } }
+        if (!bk) return;
+        const st = u.st, rot = [Object.assign({}, st[bk], { c: "J" })].concat(st.slice(bk + 1), st.slice(1, bk + 1));
+        u.st = rot; u.s = rot[0]; u.e = rot[rot.length - 1]; moved = true;
+      });
+      return moved;
+    };
+    if (n >= 2) { for (let round = 0; round < 3; round++) { improve(); if (!rotate()) break; } improve(); }
+    else rotate();
     const out = [];
     for (const k of seq) {
-      const st = k.r ? reverseRun(U[k.i].u.st) : U[k.i].u.st;
+      const st = k.r ? reverseRun(U[k.i].st) : U[k.i].st;
       const last = out.length ? out[out.length - 1] : null;
-      if (last && tm > 0 && Math.hypot(last.x - st[0].x, last.y - st[0].y) <= tm) {
+      if (last && tm > 0 && Math.hypot(last.x - st[0].x, last.y - st[0].y) <= Math.max(tm, TRY_TRAVEL)) {   // a longer hop stays a travel stitch only if it ends up hidden
         for (const q of splitLine([last.x, last.y], [st[0].x, st[0].y], FILL_STITCH)) out.push({ x: q[0], y: q[1], c: "S", t: 1 });
         for (let i = 1; i < st.length; i++) out.push(st[i]);
       } else for (const p of st) out.push(p);
@@ -2191,7 +2321,7 @@ function planPaths(design, cfg) {
     L.st = out; if (out.length) prev = out[out.length - 1];
   });
   design.forEach(L => { if (L.st.length && L.st[0].c !== "J") L.st[0] = Object.assign({}, L.st[0], { c: "J" }); });
-  jumpUnlessHidden(design);
+  jumpUnlessHidden(design, cfg.rowGap);
   design.jumpsBefore = jb; design.jumpsAfter = countJumps(design);
 }
 
@@ -3257,10 +3387,124 @@ $("save").addEventListener("click", async () => {
   $("save").disabled = !(design && design.length);
 })();
 
+
+// ===== defaults, layout and project saving =====
+// the defaults chosen for this page
+const DEFAULTS = {"settings": {"machine": "se725", "ftype": "custom", "size": "90", "colors": "6", "omode": false, "ostyle": "run", "bwidth": "0", "outline": false, "bcolor": "same", "stitch": "auto", "angle": "45", "density": "5", "layers": "1", "sspace": "30", "rlen": "20", "pullsat": "0", "pullfill": "0", "densadj": "0", "ulsat": "none", "ulfill": "tatami", "knock": false, "pplan": true, "ptravel": "40", "rpass": "single", "pstyle": "real", "blend": "0", "vjumps": true, "hijumps": false, "showtravel": false, "thick": true, "vspeed": "4", "vspm": "700", "vpause": "30"}, "fabric": "#ffffff"};
+const BAKED_LAYOUT = {"sections": ["sec-drawing-and-size", "sec-colors", "sec-outlines-and-borders", "sec-stitch-types-and-density", "objbox", "chkbox", "outbox"], "hiddenSections": [], "rows": {"sec-drawing-and-size": ["r-file", "r-sizeV", "r-machine", "r-ftype"], "sec-colors": ["r-colorsV"], "sec-outlines-and-borders": ["r-ostyle", "r-bcolor", "r-outline", "r-omode"], "sec-stitch-types-and-density": ["r-stitch", "r-angleV", "r-densityV", "r-layers", "r-sspaceV", "r-bwidthV", "r-rlenV", "r-rpass", "r-pplan", "r-patchbox", "r-pullsatV"], "objbox": ["r-objhint", "r-osplit", "r-splithint", "r-objform"], "chkbox": ["r-chkbox-0", "r-c_marks", "r-c_threads", "r-c_hoop", "r-c_hooprow", "r-runcheck", "r-chkout"], "outbox": ["r-sStitches", "r-threads", "r-orderrow", "r-save"], "viewerset": ["r-fabricrow", "r-ztools", "r-blendrow", "r-pstylerow", "r-vjumps", "r-hijumps", "r-showtravel", "r-thickrow", "r-vidctl"]}, "hiddenRows": ["r-machine", "r-ftype", "r-patchbox", "r-c_hoop", "r-c_hooprow"]};
+const BW = (() => {
+  const SET_IDS = ["machine","ftype","size","colors","omode","ostyle","bwidth","outline","bcolor","stitch","angle","density","layers","sspace","rlen","pullsat","pullfill","densadj","ulsat","ulfill","knock","pplan","ptravel","rpass","pstyle","blend","vjumps","hijumps","showtravel","thick","vspeed","vspm","vpause"];
+  const ls = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); return true; } catch (e) { return false; } }, del(k) { try { localStorage.removeItem(k); } catch (e) { /* none */ } } };
+  const idb = {
+    open() { return new Promise((res, rej) => { try { const r = indexedDB.open("bobbinweave", 1); r.onupgradeneeded = () => r.result.createObjectStore("kv"); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); } catch (e) { rej(e); } }); },
+    async get(k) { const db = await this.open(); return new Promise((res, rej) => { const q = db.transaction("kv").objectStore("kv").get(k); q.onsuccess = () => { db.close(); res(q.result); }; q.onerror = () => { db.close(); rej(q.error); }; }); },
+    async set(k, v) { const db = await this.open(); return new Promise((res, rej) => { const t = db.transaction("kv", "readwrite"); t.objectStore("kv").put(v, k); t.oncomplete = () => { db.close(); res(); }; t.onerror = () => { db.close(); rej(t.error); }; }); },
+    async del(k) { const db = await this.open(); return new Promise((res) => { const t = db.transaction("kv", "readwrite"); t.objectStore("kv").delete(k); t.oncomplete = () => { db.close(); res(); }; t.onerror = () => { db.close(); res(); }; }); }
+  };
+  const msg = t => { $("pMsg").textContent = t || ""; };
+  function saveBlob(blob, name) {
+    if (downloads) return downloads.save({ filename: name, data: blob }).then(() => msg("Saved " + name + "."), () => msg("The save was cancelled."));
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000); msg("Saved " + name + ". Find it in the Files app, Downloads."); return Promise.resolve();
+  }
+  const getSettings = () => { const o = {}; for (const id of SET_IDS) { const e = $(id); if (e) o[id] = e.type === "checkbox" ? e.checked : e.value; } return o; };
+  function applySettings(o) {
+    if (!o || typeof o !== "object") return;
+    for (const id of SET_IDS) {
+      if (!(id in o)) continue; const e = $(id); if (!e) continue;
+      if (e.type === "checkbox") e.checked = !!o[id];
+      else { const v = String(o[id]); if (e.tagName === "SELECT" && ![...e.options].some(x => x.value === v)) continue; e.value = v; }
+      e.dispatchEvent(new Event(e.type === "range" ? "input" : "change", { bubbles: true }));
+    }
+  }
+  function applyFabricColor(c) { const b = [...document.querySelectorAll(".fabric")].find(x => x.dataset.c === c); if (b) b.click(); }
+  const stateObj = () => ({ app: "BobbinWeave", v: 1, kind: "project", name: srcName, settings: getSettings(), fabric, overrides, threadOrder, objectEdits, splits });
+  function canvasFromURL(url) { return new Promise((res, rej) => { const img = new Image(); img.onload = () => { const c = document.createElement("canvas"); c.width = img.width; c.height = img.height; c.getContext("2d").drawImage(img, 0, 0); res(c); }; img.onerror = () => rej(new Error("image")); img.src = url; }); }
+  async function canvasFromBlob(b) { const u = URL.createObjectURL(b); try { return await canvasFromURL(u); } finally { URL.revokeObjectURL(u); } }
+  function resetEdits() { patchKind = null; overrides = {}; threadOrder = []; objectEdits = []; splits = []; showUndo(); setSplitting(false); fitZoom(); selSig = null; }
+  async function applyProject(p, imgSource) {
+    resetEdits();
+    let c = null;
+    if (imgSource instanceof Blob) c = await canvasFromBlob(imgSource); else if (typeof imgSource === "string" && imgSource.startsWith("data:image/")) c = await canvasFromURL(imgSource);
+    applySettings(p.settings); if (p.fabric) applyFabricColor(p.fabric);
+    if (c) { src = c; srcName = String(p.name || "design").replace(/[^A-Za-z0-9 _-]/g, "").trim() || "design"; $("srcname").textContent = "Using: " + srcName; }
+    else if (!src) src = makeSample();
+    overrides = (p.overrides && typeof p.overrides === "object") ? p.overrides : {};
+    threadOrder = Array.isArray(p.threadOrder) ? p.threadOrder : [];
+    objectEdits = Array.isArray(p.objectEdits) ? p.objectEdits : [];
+    splits = Array.isArray(p.splits) ? p.splits : [];
+    showUndo(); clearTimeout(timer); convert();
+  }
+  // factory settings are read once, before anything is applied
+  let factory = null, ready = false, lastS = "", lastSrc = null;
+  function note(t) { const e = $("pAuto"); if (e) e.textContent = t; }
+  const autoNote = "Your drawing, settings and shape edits save themselves on this device and come back when you reopen the page.";
+  function tick() {
+    if (!ready || patchKind) return;
+    try {
+      const s = JSON.stringify(stateObj());
+      if (s !== lastS) { if (ls.set("stitch.auto", s)) { lastS = s; note(autoNote + " Last saved " + new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) + "."); } else note("Auto-save is not available in this browser. Use Save project file."); }
+      if (src && src !== lastSrc) { lastSrc = src; src.toBlob(b => { if (b) idb.set("img", b).catch(() => {}); }); }
+    } catch (e) { /* keep going */ }
+  }
+  setInterval(tick, 2000);
+  async function start() {
+    applySettings(DEFAULTS.settings); if (DEFAULTS.fabric) applyFabricColor(DEFAULTS.fabric); factory = getSettings();
+    let restored = false;
+    const a = ls.get("stitch.auto");
+    if (a) { try { const p = JSON.parse(a); const b = await idb.get("img").catch(() => null); await applyProject(p, b || null); setStatus("Restored where you left off. Use Start over to clear it."); restored = true; } catch (e) { ls.del("stitch.auto"); } }
+    if (!restored) { clearTimeout(timer); convert(); }
+    lastSrc = src; try { lastS = JSON.stringify(stateObj()); } catch (e) { lastS = ""; } ready = true;
+  }
+  // ---- buttons
+  $("pSave").addEventListener("click", () => {
+    const p = stateObj(); p.image = src ? src.toDataURL("image/png") : null;
+    saveBlob(new Blob([JSON.stringify(p)], { type: "application/json" }), srcName + ".bobbinweave.json");
+  });
+  $("pReset").addEventListener("click", async () => {
+    if ($("pReset").dataset.arm !== "1") { $("pReset").dataset.arm = "1"; $("pReset").textContent = "Tap again to clear"; setTimeout(() => { $("pReset").dataset.arm = "0"; $("pReset").textContent = "Start over"; }, 4000); return; }
+    $("pReset").dataset.arm = "0"; $("pReset").textContent = "Start over";
+    ls.del("stitch.auto"); await idb.del("img").catch(() => {}); resetEdits();
+    applySettings(DEFAULTS.settings); if (DEFAULTS.fabric) applyFabricColor(DEFAULTS.fabric);
+    src = makeSample(); srcName = "flower"; $("srcname").textContent = "Using: sample flower"; clearTimeout(timer); convert(); msg("Started over with the sample flower.");
+  });
+  $("pOpen").addEventListener("change", async e => {
+    const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+    try {
+      if (f.size > 60e6) throw new Error("too big");
+      const p = JSON.parse(await f.text());
+      if (!p || p.app !== "BobbinWeave" || typeof p.v !== "number") throw new Error("not ours");
+      if (p.v > 1) { msg("That file was made by a newer version of BobbinWeave. Update the page first."); return; }
+      if (p.kind === "project") { await applyProject(p, p.image); msg("Opened the project " + (p.name || "") + "."); }
+      else throw new Error("kind");
+    } catch (err) { msg("That file could not be opened. Pick a .json file saved from BobbinWeave."); }
+  });
+  return { start, getSettings, applySettings, saveBlob, msg, stateObj, applyProject, tick, ls };
+})();
+
+const LAY = (() => {
+  const stepsEl = document.querySelector(".steps"), slug = t => t.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  const host = $("outbox").parentElement, secs = () => [...stepsEl.querySelectorAll("details.step")].filter(d => d.id !== "projbox" && !d.parentElement.closest("details"));
+  const conts = new Map();
+  secs().forEach((d, i) => { const s = d.querySelector(":scope > summary"); d.dataset.lk = d.id || "sec-" + slug(s ? s.textContent.replace(/^\s*\d+/, "") : String(i)); });
+  const add = (key, el) => { conts.set(key, el); [...el.children].forEach((c, i) => { const fid = c.id || (c.querySelector("[id]") || {}).id; c.dataset.lk = fid ? "r-" + fid : "r-" + key + "-" + i; c.dataset.lh = key; }); };
+  secs().forEach(d => { const b = d.querySelector(":scope > .stepbody"); if (b) add(d.dataset.lk, b); });
+  const vb = $("vsetbody"); if (vb) add("viewerset", vb);
+  // the chosen page layout: order of sections and settings, and the settings kept out of view
+  // (a hidden setting still has its value and is still used)
+  const L = BAKED_LAYOUT, byKey = {}; document.querySelectorAll("[data-lk]").forEach(e => { byKey[e.dataset.lk] = e; });
+  for (const k of L.sections) if (byKey[k]) host.append(byKey[k]);
+  for (const [ck, list] of Object.entries(L.rows)) { const c = conts.get(ck); if (c) for (const k of list) if (byKey[k]) c.append(byKey[k]); }
+  const hs = new Set(L.hiddenSections), hr = new Set(L.hiddenRows);
+  secs().forEach(d => d.classList.toggle("lay-hide", hs.has(d.dataset.lk)));
+  document.querySelectorAll("[data-lh]").forEach(e => e.classList.toggle("lay-hide", hr.has(e.dataset.lk)));
+  $("outbox").after($("status"));
+})();
+
 src = makeSample();
 applyFabric("tee");
 applyMachine(true);
-convert();
+BW.start();
 </script>
 
 <!-- DRAGON script (saved for later)
