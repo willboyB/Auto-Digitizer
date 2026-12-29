@@ -689,6 +689,8 @@
       <div class="row" id="orderrow"><p class="hint">Threads sew from top to bottom. Use the arrows to change the order. The suggested order sews big fills first and the outlines and fine detail last, so they sit on top.</p>
         <button class="btn" id="resetorder" type="button">Reset to suggested order</button></div>
       <div class="row">
+        <label class="check" for="trimmm">Trim commands in the .pes <select id="trimmm"><option value="off">Off</option><option value="0">Every jump</option><option value="2" selected>Jumps over 2 mm</option><option value="5">Jumps over 5 mm</option></select></label>
+        <p class="hint" id="trimHint">The machine cuts the thread at each trim, so you do not have to snip the loose threads between areas. The .dst file does not carry them. If your machine stops or misbehaves on a trim, switch this to Off.</p>
         <button class="btn primary" id="save" type="button" disabled>Save embroidery files (.pes and .dst in a zip)</button>
         <p class="hint" id="saveHint">Open the zip in the Files app, then copy a file to a USB stick for your machine. A Brother machine reads the .pes, which keeps the thread colors. Other machines usually read the .dst.</p>
       </div>
@@ -898,6 +900,63 @@ function quantizeAlpha(rgba, w, h, k) {
   return Object.assign(q, { clear });
 }
 
+
+// With more colours asked for than the drawing has, the quantiser splits one flat colour into several almost identical
+// ones, and every one becomes its own thread and a patchwork of shapes. Colours closer than this are one colour.
+const SAME_COLOR = 24;
+function mergeCloseColors(labels, centers, clear) {
+  const k = centers.length, n = labels.length, area = new Array(k + 1).fill(0);
+  for (let i = 0; i < n; i++) area[labels[i]]++;
+  const to = Array.from({ length: k + 1 }, (_, i) => i); let merged = 0;
+  const order = [...Array(k).keys()].sort((a, b) => area[b] - area[a]);   // the biggest colour of a group is the one that stays
+  for (let x = 0; x < order.length; x++) for (let y = x + 1; y < order.length; y++) {
+    const a = order[x], b = order[y]; if (to[b] !== b || to[a] !== a || !area[a] || !area[b]) continue;
+    if (Math.hypot(centers[a][0] - centers[b][0], centers[a][1] - centers[b][1], centers[a][2] - centers[b][2]) < SAME_COLOR) { to[b] = a; merged++; }
+  }
+  if (merged) for (let i = 0; i < n; i++) labels[i] = to[labels[i]];
+  return merged;
+}
+
+// Soft edges (a resized or antialiased drawing) leave pixels whose colour is a mix of two neighbours. A picture with few
+// colours then spends threads on those mixes, and every one becomes a swarm of thin slivers. A colour counts as such a mix when
+// it lies on the line between two other colours and its whole border is made of exactly those two. Its pixels go to
+// whichever of the two they are closer to. A colour that touches only one neighbour (a pink heart on red) is never a mix.
+function dropBlendColors(rgba, labels, centers, w, h, clear) {
+  const k = centers.length, n = w * h; let dropped = 0;
+  const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  const gone = new Set();
+  for (let pass = 0; pass < 3; pass++) {
+    const area = new Array(k + 1).fill(0), border = Array.from({ length: k + 1 }, () => new Array(k + 1).fill(0));
+    for (let i = 0; i < n; i++) {
+      const c = labels[i]; area[c]++;
+      if (c === clear || c >= k) continue; const x = i % w, y = (i / w) | 0;
+      if (x > 0 && labels[i - 1] !== c) border[c][labels[i - 1]]++; if (x < w - 1 && labels[i + 1] !== c) border[c][labels[i + 1]]++;
+      if (y > 0 && labels[i - w] !== c) border[c][labels[i - w]]++; if (y < h - 1 && labels[i + w] !== c) border[c][labels[i + w]]++;
+    }
+    let found = false;
+    for (let c = 0; c < k; c++) {
+      if (gone.has(c) || !area[c]) continue;
+      const B = border[c].reduce((a, b) => a + b, 0); if (B < 12) continue;
+      let best = null;
+      for (let a = 0; a < k && !best; a++) for (let b = a + 1; b < k; b++) {
+        if (a === c || b === c || gone.has(a) || gone.has(b) || !area[a] || !area[b]) continue;
+        if (border[c][a] / B < 0.2 || border[c][b] / B < 0.2 || (border[c][a] + border[c][b]) / B < 0.8) continue;
+        const A = centers[a], Bc = centers[b], C = centers[c], dx = Bc[0] - A[0], dy = Bc[1] - A[1], dz = Bc[2] - A[2], L2 = dx * dx + dy * dy + dz * dz;
+        if (L2 < 60 * 60) continue;   // the two neighbours must be clearly different colours
+        const t = ((C[0] - A[0]) * dx + (C[1] - A[1]) * dy + (C[2] - A[2]) * dz) / L2;
+        if (t < 0.1 || t > 0.9) continue;
+        const off = Math.hypot(C[0] - A[0] - t * dx, C[1] - A[1] - t * dy, C[2] - A[2] - t * dz);
+        if (off <= 26 && area[c] < 0.5 * Math.min(area[a], area[b]) + 4000) { best = [a, b]; break; }
+      }
+      if (!best) continue;
+      for (let i = 0; i < n; i++) if (labels[i] === c) { const p = [rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]]; labels[i] = dist(p, centers[best[0]]) <= dist(p, centers[best[1]]) ? best[0] : best[1]; }
+      gone.add(c); dropped++; found = true;
+    }
+    if (!found) break;
+  }
+  return dropped;
+}
+
 function backgroundLabel(labels, w, h, k) {
   const cnt = new Array(k).fill(0);
   for (let x = 0; x < w; x++) { cnt[labels[x]]++; cnt[labels[(h - 1) * w + x]]++; }
@@ -1022,6 +1081,16 @@ function shapePath(lab, w, id, x0, y0, x1, y1, limit) {
 }
 const TRAVEL_MAX_PATH = 400;   // longest hidden route around a hole or notch: 40 mm
 
+// ---------- what lies on what ----------
+// Every stitch point carries the layer it belongs to (g, sewn from low to high inside one shape). A satin column also has
+// its own number (q), so a column's underlay only has to come before that same column. The path planner may flip or move
+// any path, but never sews a layer before one that belongs beneath it.
+const G_UNDER = 0, G_PATCH = -1,   // patches (their own underlay is -2) go under everything
+   G_FILL = 2, G_TOP = 5, G_BUNDER = 8, G_BORDER = 9;
+let COLNO = 0;
+const rank = (st, g) => st.map(p => p.g === undefined ? Object.assign({}, p, { g }) : p);
+
+let FILL_TRY = 0, FILL_STRIPS = 0;   // which strip a fill starts with (and from which end); how many strips the last fill had
 // ext lengthens each row at both ends (pull compensation); a negative value shortens it (underlay stays inside the shape)
 function fillStitches(lab, w, c, spacing, ext) {
   const out = []; ext = ext || 0;
@@ -1053,7 +1122,9 @@ function fillStitches(lab, w, c, spacing, ext) {
     }
     active = next;
   });
-  // 3. sew the strips, nearest first, each from whichever end is closer
+  FILL_STRIPS = Math.max(FILL_STRIPS, strips.length);
+  // 3. sew the strips, nearest first, each from whichever end is closer. The largest goes last, so the way between the
+  //    small ones runs under it instead of over finished rows
   let cur = null;
   const sewTo = (a, yy, y) => {
     if (!cur) { out.push({ x: a, y: yy, c: "J" }); return; }
@@ -1073,11 +1144,14 @@ function fillStitches(lab, w, c, spacing, ext) {
     }
     out.push({ x: a, y: yy, c: "J" });
   };
-  const left = strips.slice();
+  const size = st => st.runs.reduce((a, r) => a + r.b - r.a, 0); let main = null, mainSize = -1;
+  for (const st of strips) { const z = size(st); if (z > mainSize) { mainSize = z; main = st; } }
+  const left = strips.filter(st => st !== main); if (main) left.push(main);
   while (left.length) {
     let bi = 0, bRev = false, bFlip = false, bd = Infinity;
-    if (!cur) { bi = 0; }
+    if (!cur) { bi = Math.min(left.length - 1, FILL_TRY >> 1); bRev = !!(FILL_TRY & 1); }
     else for (let i = 0; i < left.length; i++) {
+      if (left[i] === main && left.length > 1) continue;
       const rs = left[i].runs, f = rs[0], l = rs[rs.length - 1], fy = rows[f.ri].yy, ly = rows[l.ri].yy;
       for (const [rev, flip, px, py] of [[false, false, f.a, fy], [false, true, f.b, fy], [true, false, l.a, ly], [true, true, l.b, ly]]) {
         const d = Math.hypot(px - cur[0], py - cur[1]);
@@ -1181,26 +1255,38 @@ function chainPass(out, pass, lab, w, id, pad) {
   if (PLAN_TRAVEL && last && first && first.c === "J") {
     const d = Math.hypot(first.x - last.x, first.y - last.y);
     if (d <= TRAVEL_MAX_IN && insideLine(lab, w, id, last.x, last.y, first.x, first.y, pad)) {
-      pass = pass.slice(); pass[0] = { x: first.x, y: first.y, c: "S", t: 1 };
-      out = out.concat(splitLine([last.x, last.y], [first.x, first.y], FILL_STITCH).slice(0, -1).map(q => ({ x: q[0], y: q[1], c: "S", t: 1 })));
+      pass = pass.slice(); pass[0] = { x: first.x, y: first.y, c: "S", t: 1, g: first.g };
+      out = out.concat(splitLine([last.x, last.y], [first.x, first.y], FILL_STITCH).slice(0, -1).map(q => ({ x: q[0], y: q[1], c: "S", t: 1, lk: 1, g: first.g })));
     } else {
       const route = shapePath(lab, w, id, last.x, last.y, first.x, first.y, TRAVEL_MAX_PATH);
       if (route) {
-        pass = pass.slice(); pass[0] = { x: first.x, y: first.y, c: "S", t: 1 };
+        pass = pass.slice(); pass[0] = { x: first.x, y: first.y, c: "S", t: 1, g: first.g };
         let at = [last.x, last.y]; const add = [];
-        for (const pt of route.slice(0, -1)) { for (const q of splitLine(at, pt, FILL_STITCH)) add.push({ x: q[0], y: q[1], c: "S", t: 1 }); at = pt; }
-        for (const q of splitLine(at, [first.x, first.y], FILL_STITCH).slice(0, -1)) add.push({ x: q[0], y: q[1], c: "S", t: 1 });
+        for (const pt of route.slice(0, -1)) { for (const q of splitLine(at, pt, FILL_STITCH)) add.push({ x: q[0], y: q[1], c: "S", t: 1, lk: 1, g: first.g }); at = pt; }
+        for (const q of splitLine(at, [first.x, first.y], FILL_STITCH).slice(0, -1)) add.push({ x: q[0], y: q[1], c: "S", t: 1, lk: 1, g: first.g });
         out = out.concat(add);
       }
     }
   }
   return out.concat(pass);
 }
+// A shape that falls into several strips can be sewn in several orders: keep the one with the fewest visible crossings.
+const FILL_TRIES = 6;
 function fillLayered(lab, w, c, angle, spacing, layers, ext) {
+  FILL_TRY = 0; FILL_STRIPS = 0;
+  const first = fillLayeredOnce(lab, w, c, angle, spacing, layers, ext);
+  if (!PLAN_TRAVEL || FILL_STRIPS < 2) return first;
+  const jumps = st => { const d = [{ st }]; jumpUnlessHidden(d, spacing, true); return d[0].st.reduce((n, p) => n + (p.c !== "S" ? 1 : 0), 0); };
+  let best = first, bn = jumps(first);
+  try { for (FILL_TRY = 1; FILL_TRY < Math.min(FILL_TRIES, 2 * FILL_STRIPS) && bn > 1; FILL_TRY++) { const st = fillLayeredOnce(lab, w, c, angle, spacing, layers, ext), n = jumps(st); if (n < bn) { bn = n; best = st; } } }
+  finally { FILL_TRY = 0; }
+  return best;
+}
+function fillLayeredOnce(lab, w, c, angle, spacing, layers, ext) {
   let out = [];
   // underlay: sparse rows across the top direction, kept just inside the shape
-  if (UL_FILL !== "none") out = fillAngled(lab, w, c, angle + 90, Math.max(spacing * 3, 20), -UL_INSET);
-  for (let i = layers - 1; i >= 0; i--) out = chainPass(out, fillAngled(lab, w, c, angle + i * 180 / layers, spacing, ext), lab, w, c.id, Math.ceil(ext || 0) + 1);
+  if (UL_FILL !== "none") out = rank(fillAngled(lab, w, c, angle + 90, Math.max(spacing * 3, 20), -UL_INSET), G_UNDER);
+  for (let i = layers - 1; i >= 0; i--) out = chainPass(out, rank(fillAngled(lab, w, c, angle + i * 180 / layers, spacing, ext), G_FILL + Math.min(5, layers - 1 - i)), lab, w, c.id, Math.ceil(ext || 0) + 1);
   return out;
 }
 
@@ -1242,7 +1328,7 @@ function underlayCols(st, mode) {
     cols.push(e.map(q => side(q, 1)).concat(e.slice().reverse().map(q => side(q, -1))));
   }
   if (mode === "zigzag" || mode === "edge-zigzag") cols.push(pick(Math.max(1, Math.round(UL_ZIG / sx))).map((q, i) => side(q, i % 2 ? -1 : 1)));
-  return cols;
+  return cols.map(c => c.map(q => [q[0], q[1], G_UNDER]));   // a third value marks the layer
 }
 // the underlay paths of one column followed by the column itself, as one path when they meet (so there is no jump between them)
 function pairUnder(under, top) {
@@ -1256,13 +1342,13 @@ function pairUnder(under, top) {
   }
   const end = poly[poly.length - 1];
   const t = d(end, top[top.length - 1]) < d(end, top[0]) ? top.slice().reverse() : top;
-  return d(end, t[0]) <= 40 ? [poly.concat(t)] : [poly, top];
+  return [d(end, t[0]) <= 40 ? poly.concat(t) : poly.concat([[t[0][0], t[0][1], G_TOP, 1]], t.slice(1))];   // always one unit, underlay first; the 1 is a jump
 }
 // two runs of stitches one after the other; they join without a jump when the gap is small
 function seqRuns(a, b) {
   if (!a.length) return b; if (!b.length) return a;
   const l = a[a.length - 1], f = b[0];
-  if (Math.hypot(f.x - l.x, f.y - l.y) <= JUMP_GAP) { b = b.slice(); b[0] = { x: f.x, y: f.y, c: "S", t: Math.hypot(f.x - l.x, f.y - l.y) > 10 ? 1 : 0 }; }
+  if (Math.hypot(f.x - l.x, f.y - l.y) <= JUMP_GAP) { b = b.slice(); b[0] = Object.assign({}, f, { c: "S", t: Math.hypot(f.x - l.x, f.y - l.y) > 10 ? 1 : 0 }); }
   return a.concat(b);
 }
 
@@ -1458,6 +1544,7 @@ function skWalk(sk, cw, ch, sx, sy, limit) {
 // ctx = { sk, cw, ch, x0, y0 }: when a line drawing has branches, walk back along the stitched line instead of jumping
 function joinColumns(columns, ctx) {
   const out = []; let cur = null;
+  const fixed = col => col[0][2] === G_UNDER && col[col.length - 1][2] !== G_UNDER;   // underlay and satin in one: never from the back
   while (columns.length) {
     let k = 0, rev = false, walk = null, hit = -1;
     if (cur && ctx) {
@@ -1465,7 +1552,7 @@ function joinColumns(columns, ctx) {
       if (walk) {
         let bd = Infinity;
         columns.forEach((col, j) => {
-          for (const [r, e] of [[false, col[0]], [true, col[col.length - 1]]]) {
+          for (const [r, e] of fixed(col) ? [[false, col[0]]] : [[false, col[0]], [true, col[col.length - 1]]]) {
             const ex = Math.round(e[0] - ctx.x0), ey = Math.round(e[1] - ctx.y0); let d = -1, at = -1;
             for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {   // the line pixel next to this end
               const x = ex + dx, y = ey + dy; if (x < 0 || y < 0 || x >= ctx.cw || y >= ctx.ch) continue;
@@ -1480,7 +1567,7 @@ function joinColumns(columns, ctx) {
     if (cur && !walk) {
       let best = Infinity;
       columns.forEach((col, j) => {
-        for (const [r, e] of [[false, col[0]], [true, col[col.length - 1]]]) {
+        for (const [r, e] of fixed(col) ? [[false, col[0]]] : [[false, col[0]], [true, col[col.length - 1]]]) {
           const d = Math.hypot(e[0] - cur[0], e[1] - cur[1]);
           if (d < best) { best = d; k = j; rev = r; }
         }
@@ -1488,17 +1575,18 @@ function joinColumns(columns, ctx) {
     }
     let col = columns.splice(k, 1)[0];
     if (rev) col = col.slice().reverse();
-    const first = col[0];
+    const first = col[0], q = ++COLNO, G = v => v[2] === undefined ? G_TOP : v[2];
     const hop = cur ? Math.hypot(first[0] - cur[0], first[1] - cur[1]) : 0;
     if (walk && hit >= 0 && hop > JUMP_GAP) {   // retrace the line from where we are to the start of the next piece
       const route = []; for (let i = hit; i >= 0 && i !== walk.start; i = walk.par[i]) route.push([i % ctx.cw + ctx.x0, ((i / ctx.cw) | 0) + ctx.y0]);
       route.reverse(); let last = cur;
       for (const q of route) if (Math.hypot(q[0] - last[0], q[1] - last[1]) >= RUN_STITCH * 0.8) { out.push({ x: q[0], y: q[1], c: "S" }); last = q; }
-      out.push({ x: first[0], y: first[1], c: "S" });
-    } else out.push({ x: first[0], y: first[1], c: (!cur || hop > JUMP_GAP) ? "J" : "S", t: hop > 10 ? 1 : 0 });
+      out.push({ x: first[0], y: first[1], c: "S", g: G(first), q });
+    } else out.push({ x: first[0], y: first[1], c: (!cur || hop > JUMP_GAP) ? "J" : "S", t: hop > 10 ? 1 : 0, g: G(first), q });
     let prev = first;
     for (let i = 1; i < col.length; i++) {
-      for (const q of splitLine(prev, col[i], SATIN_MAX)) out.push({ x: q[0], y: q[1], c: "S" });
+      if (col[i][3]) out.push({ x: col[i][0], y: col[i][1], c: "J", g: G(col[i]), q });
+      else for (const v of splitLine(prev, col[i], SATIN_MAX)) out.push({ x: v[0], y: v[1], c: "S", g: G(col[i]), q });
       prev = col[i];
     }
     cur = prev;
@@ -1532,6 +1620,169 @@ function satinLineStitches(lab, w, c, fixedWidth) {
     columns.push(...pairUnder(underlayCols(stn, UL_SATIN), col));
   }
   return joinColumns(columns);
+}
+
+// ---------- satin columns for drawn strokes (letters, stems, stripes) ----------
+// The centre line is split into straight-through strokes: at a junction the two best aligned branches are one column and
+// the others butt against it; a sharp corner ends one column and starts the next. Ends run out to the edge of the shape
+// and the width is measured to the edge on both sides. Returns null when the columns would not match the drawn shape.
+const STROKE_MAX = 36, STROKE_COVER = 0.95, STROKE_SPILL = 0.04, STROKE_OVER = 1.3;   // up to 3.6 mm at the widest point; share of the shape covered, share allowed outside, thread laid compared with the area
+function strokePieces(sk, dist, cw, ch) {
+  const nbs = i => { const r = []; for (const d of [1, -1, cw, -cw, cw + 1, cw - 1, -cw + 1, -cw - 1]) if (sk[i + d]) r.push(i + d); return r; };
+  sk = Uint8Array.from(sk);   // drop the inner pixel of every stair step, so each line pixel has two neighbours and each junction three or more
+  for (let i = cw; i < sk.length - cw; i++) if (sk[i]) for (const [a, b, no] of [[1, cw, -cw - 1], [1, -cw, cw - 1], [-1, cw, -cw + 1], [-1, -cw, cw + 1]]) if (sk[i + a] && sk[i + b] && !sk[i - a] && !sk[i - b] && !sk[i + no]) { sk[i] = 0; break; }
+  const isNode = new Uint8Array(sk.length), px = []; for (let i = 0; i < sk.length; i++) if (sk[i]) px.push(i);
+  for (const i of px) if (nbs(i).length >= 3) isNode[i] = 1;
+  const nodeOf = new Int32Array(sk.length).fill(-1), nodes = [];
+  for (const i of px) if (isNode[i] && nodeOf[i] < 0) {
+    const q = [i]; nodeOf[i] = nodes.length; for (let k = 0; k < q.length; k++) for (const j of nbs(q[k])) if (isNode[j] && nodeOf[j] < 0) { nodeOf[j] = nodes.length; q.push(j); }
+    let x = 0, y = 0, r = 0; for (const j of q) { x += j % cw; y += (j / cw) | 0; r = Math.max(r, dist[j]); }
+    nodes.push({ x: x / q.length, y: y / q.length, r });
+  }
+  const seen = new Uint8Array(sk.length); let edges = [];
+  const near4 = (cur, j) => Math.abs(j - cur) === 1 || Math.abs(j - cur) === cw ? 0 : 1;
+  const walk = (from, first) => {
+    const pts = [first], home = from >= 0 ? nodeOf[from] : -2; seen[first] = 1; let cur = first;
+    for (;;) {
+      const n = nbs(cur), other = n.find(j => nodeOf[j] >= 0 && nodeOf[j] !== home);
+      if (other !== undefined) return { pts, end: nodeOf[other] };
+      const nx = n.filter(j => !seen[j] && nodeOf[j] < 0).sort((a, b) => near4(cur, a) - near4(cur, b))[0];
+      if (nx === undefined) return { pts, end: pts.length > 2 && n.some(j => nodeOf[j] >= 0) ? home : -1 };
+      seen[nx] = 1; cur = nx; pts.push(nx);
+    }
+  };
+  const mk = (pts, a, b, loop) => ({ a, b, loop: !!loop, p: pts.map(i => ({ x: i % cw, y: (i / cw) | 0, r: dist[i] })) });
+  for (const i of px) if (nodeOf[i] >= 0) for (const j of nbs(i).sort((a, b) => near4(i, a) - near4(i, b))) if (nodeOf[j] < 0 && !seen[j]) { const e = walk(i, j); edges.push(mk(e.pts, nodeOf[i], e.end)); }
+  for (const i of px) if (nodeOf[i] < 0 && !seen[i] && nbs(i).length === 1) { const e = walk(-1, i); edges.push(mk(e.pts, -1, e.end)); }
+  for (const i of px) if (nodeOf[i] < 0 && !seen[i]) { const e = walk(-1, i); edges.push(mk(e.pts, -1, -1, true)); }
+  const len = e => { let s = 0; for (let i = 1; i < e.p.length; i++) s += Math.hypot(e.p[i].x - e.p[i - 1].x, e.p[i].y - e.p[i - 1].y); return s; };
+  // twigs into the corners of a square end are not strokes
+  edges = edges.filter(e => !(((e.a < 0) !== (e.b < 0)) && !e.loop && len(e) < 1.6 * nodes[Math.max(e.a, e.b)].r && (e.a < 0 ? e.p[0] : e.p[e.p.length - 1]).r < 0.35 * nodes[Math.max(e.a, e.b)].r));
+  // two nodes joined by less than a stroke width are one junction
+  for (let again = true; again;) {
+    again = false;
+    for (const e of edges) if (!e.loop && e.a >= 0 && e.b >= 0 && e.a !== e.b && len(e) < 1.2 * Math.max(nodes[e.a].r, nodes[e.b].r)) {
+      const A = nodes[e.a], B = nodes[e.b], bi = e.b, ai = e.a; A.x = (A.x + B.x) / 2; A.y = (A.y + B.y) / 2; A.r = Math.max(A.r, B.r);
+      edges = edges.filter(q => q !== e); for (const q of edges) { if (q.a === bi) q.a = ai; if (q.b === bi) q.b = ai; }
+      again = true; break;
+    }
+  }
+  nodes.forEach((N, ni) => { const at = edges.filter(e => e.a === ni || e.b === ni); if (at.length === 1 && at[0].a !== at[0].b) { if (at[0].a === ni) at[0].a = -1; else at[0].b = -1; } });   // only twigs were here: a free end
+  // pair the branches that run straight through each junction
+  const link = new Map(), endKey = (k, s) => k * 2 + s, dirOut = (k, s) => {   // direction leaving the node, measured beyond the distorted part
+    const e = edges[k], P = s ? e.p.slice().reverse() : e.p, N = nodes[s ? e.b : e.a], a = P[Math.min(P.length - 1, Math.round(N.r * 1.1))], b = P[Math.min(P.length - 1, Math.round(N.r * 3))];
+    const f = a === b ? { x: N.x, y: N.y } : a, d = Math.hypot(b.x - f.x, b.y - f.y) || 1; return [(b.x - f.x) / d, (b.y - f.y) / d];
+  };
+  nodes.forEach((N, ni) => {
+    const at = []; edges.forEach((e, k) => { if (e.a === ni) at.push([k, 0]); if (e.b === ni) at.push([k, 1]); });
+    const pr = []; for (let i = 0; i < at.length; i++) for (let j = i + 1; j < at.length; j++) { const u = dirOut(...at[i]), v = dirOut(...at[j]); pr.push([u[0] * v[0] + u[1] * v[1], i, j]); }
+    pr.sort((a, b) => a[0] - b[0]); const used = new Set();
+    for (const [c, i, j] of pr) if (!used.has(i) && !used.has(j) && (c < -0.8 || (at.length === 2) || (used.size === 0 && c < -0.35))) { used.add(i); used.add(j); link.set(endKey(...at[i]), endKey(...at[j])); link.set(endKey(...at[j]), endKey(...at[i])); }
+  });
+  const done = new Uint8Array(edges.length), out = [];
+  const chain = (k0, s0) => {   // walk the edge from side s0 on, over the paired junctions
+    const P = []; let k = k0, s = s0, closed = false;
+    for (;;) {
+      done[k] = 1; const e = edges[k], q = s ? e.p.slice().reverse() : e.p; for (const p of q) P.push(p);
+      const nx = link.get(endKey(k, s ? 0 : 1)), node = s ? e.a : e.b;
+      if (nx === undefined) return { P, end: node, closed: e.loop };
+      const N = nodes[node]; P.push({ x: N.x, y: N.y, r: N.r, node: 1 }); k = nx >> 1; s = nx & 1;
+      if (done[k]) { closed = true; return { P, end: -1, closed }; }
+    }
+  };
+  for (let pass = 0; pass < 2; pass++) edges.forEach((e, k) => {   // open strokes first, then what is left (closed ones)
+    if (done[k]) return;
+    if (pass === 0) for (const s of [0, 1]) if (!done[k] && !link.has(endKey(k, s))) { const c = chain(k, s); out.push({ p: c.P, closed: c.closed, a: s ? e.b : e.a, b: c.end }); }
+    if (pass === 1) { const c = chain(k, 0); out.push({ p: c.P, closed: c.closed, a: -1, b: -1 }); }
+  });
+  return { strokes: out, nodes };
+}
+function strokeSatin(lab, w, c) {
+  const x0 = c.minX - 2, y0 = c.minY - 2, cw = c.maxX - c.minX + 5, ch = c.maxY - c.minY + 5, crop = new Uint8Array(cw * ch);
+  for (let y = c.minY; y <= c.maxY; y++) for (let x = c.minX; x <= c.maxX; x++) if (lab[y * w + x] === c.id) crop[(y - y0) * cw + x - x0] = 1;
+  const dist = distMap(crop, cw, ch); let mxd = 0; for (let i = 0; i < dist.length; i++) if (dist[i] > mxd) mxd = dist[i];
+  if (2 * mxd > STROKE_MAX) return null;
+  const inside = (x, y) => { const X = Math.round(x), Y = Math.round(y); return X >= 0 && Y >= 0 && X < cw && Y < ch && crop[Y * cw + X] === 1; };
+  const sk = skeletonize(crop, cw, ch), { strokes, nodes } = strokePieces(sk, dist, cw, ch), pieces = [];
+  const med = a => { const s = a.slice().sort((p, q) => p - q); return s.length ? s[s.length >> 1] : 0; };
+  const resample = (P, step) => { const arc = [0]; for (let i = 1; i < P.length; i++) arc.push(arc[i - 1] + Math.hypot(P[i].x - P[i - 1].x, P[i].y - P[i - 1].y)); const L = arc[arc.length - 1], n = Math.max(2, Math.round(L / step) + 1), t = Array.from({ length: n }, (_, i) => L * i / (n - 1)), X = interp(t, arc, P.map(p => p.x)), Y = interp(t, arc, P.map(p => p.y)); return t.map((_, i) => ({ x: X[i], y: Y[i] })); };
+  for (const s of strokes) {
+    let P = s.p; const r = med(P.map(p => p.r)); if (r < 1) continue;
+    if (P.some(p => p.node)) P = P.filter(p => p.node || !P.some(q => q.node && Math.hypot(p.x - q.x, p.y - q.y) < q.r * 1.3)).filter(p => !p.node);   // the centre line is pulled sideways near a junction
+    if (P.length < 2) continue;
+    if (s.closed) P = P.concat([P[0]]);
+    let Q = resample(P, 1); const k = Math.max(5, 2 * Math.round(r / 2) + 1);
+    if (s.closed) { const n = Q.length - 1, xs = Q.slice(0, n).map(p => p.x), ys = Q.slice(0, n).map(p => p.y), X = circSmooth(xs, 5), Y = circSmooth(ys, 5); Q = X.map((x, i) => ({ x, y: Y[i] })); }
+    else { const X = smooth(Q.map(p => p.x), 5), Y = smooth(Q.map(p => p.y), 5); Q = X.map((x, i) => ({ x, y: Y[i] })); }
+    const n = Q.length, W = Math.max(4, Math.round(1.5 * r)), at = i => s.closed ? Q[((i % n) + n) % n] : Q[Math.max(0, Math.min(n - 1, i))];
+    // sharp corners
+    const bend = Q.map((p, i) => { if (!s.closed && (i < W || i > n - 1 - W)) return 0; const a = at(i - W), b = at(i + W), ux = p.x - a.x, uy = p.y - a.y, vx = b.x - p.x, vy = b.y - p.y; return Math.abs(Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy)); });
+    const corners = []; for (let i = 0; i < n; i++) if (bend[i] > 1.1) { let top = true; for (let j = -W; j <= W; j++) { const q = s.closed ? ((i + j) % n + n) % n : i + j; if (q >= 0 && q < n && (bend[q] > bend[i] || (bend[q] === bend[i] && j < 0))) { top = false; break; } } if (top) corners.push(i); }
+    const add = (seg, ea, eb, loop) => { if (seg.length > 2) pieces.push({ q: seg, r, ea, eb, loop }); };
+    const into = i => bend[i % n] > 1.75 ? "corner-deep" : "corner-in";   // at an acute corner both columns run out to the point
+    if (!corners.length) { add(s.closed ? Q.concat([Q[0]]) : Q, s.a >= 0 ? "butt" : "free", s.b >= 0 ? "butt" : "free", s.closed); continue; }
+    if (s.closed) for (let j = 0; j < corners.length; j++) { const a = corners[j]; let b = corners[(j + 1) % corners.length]; if (b <= a) b += n; const seg = []; for (let i = a; i <= b; i++) seg.push(Q[i % n]); add(seg, into(a), into(b) === "corner-deep" ? "corner-deep" : "corner-out"); }
+    else { const cut = [0, ...corners, n - 1]; for (let j = 0; j + 1 < cut.length; j++) add(Q.slice(cut[j], cut[j + 1] + 1), j ? into(cut[j]) : s.a >= 0 ? "butt" : "free", j + 2 < cut.length ? (into(cut[j + 1]) === "corner-deep" ? "corner-deep" : "corner-out") : s.b >= 0 ? "butt" : "free"); }
+  }
+  if (!pieces.length) return null;
+  const cover = new Uint8Array(cw * ch), columns = []; let laid = 0, rw = 0, rl = 0, fan = 0;
+  const butts = pc => pc.loop ? 0 : [pc.ea, pc.eb].filter(e => e === "butt" || e === "corner-in").length;
+  pieces.sort((a, b) => butts(a) - butts(b));   // columns that run through come first, so the others can be extended until they meet them
+  for (const pc of pieces) {
+    let q = pc.q; const r = pc.r;
+    if (!pc.loop) {
+      const E0 = q[0], E1 = q[q.length - 1], cut = t => t === "free" ? Math.round(r) : Math.round(1.25 * r);
+      let c0 = cut(pc.ea), c1 = cut(pc.eb); const room = q.length - 4; if (c0 + c1 > room) { const f = Math.max(0, room) / (c0 + c1); c0 = Math.floor(c0 * f); c1 = Math.floor(c1 * f); }
+      const core = q.slice(c0, q.length - c1); if (core.length < 3) continue;
+      const span = Math.min(core.length - 1, Math.max(3, Math.round(2 * r)));
+      const grow = (tip, back, kind, E) => {   // straight on from the clean part to where this end belongs
+        const L = Math.hypot(tip.x - back.x, tip.y - back.y) || 1, ux = (tip.x - back.x) / L, uy = (tip.y - back.y) / L, o = []; const toE = (E.x - tip.x) * ux + (E.y - tip.y) * uy;
+        const through = kind !== "butt" && kind !== "corner-in", max = toE + r * (through ? (kind === "corner-out" ? 1.4 : 2.2) : 1); let met = -1;
+        for (let d = 1; d <= max; d++) {
+          const x = tip.x + ux * d, y = tip.y + uy * d; if (!inside(x, y)) break; o.push({ x, y });
+          if (!through && cover[Math.round(y) * cw + Math.round(x)]) { if (met < 0) met = d; if (d - met >= Math.max(2, 0.25 * r)) return o; }   // tuck a little under the column it meets
+        }
+        return through || met >= 0 ? o : o.slice(0, Math.max(0, Math.round(toE - 0.7 * r)));
+      };
+      const head = grow(core[0], core[span], pc.ea, E0).reverse(), tail = grow(core[core.length - 1], core[core.length - 1 - span], pc.eb, E1);
+      q = head.concat(core, tail);
+    }
+    const Q = resample(q, SATIN_SPACING), m = Q.length; if (m < 3) continue;
+    const g = Math.max(1, Math.round(r * 0.6 / SATIN_SPACING)), ix = i => pc.loop ? ((i % (m - 1)) + m - 1) % (m - 1) : Math.max(0, Math.min(m - 1, i));
+    const ray = (p, nx, ny, lim) => { let d = 0; while (d < lim && inside(p.x + nx * (d + 0.5), p.y + ny * (d + 0.5))) d += 0.5; return d; };
+    const S = Q.map((p, i) => { const a = Q[ix(i - g)], b = Q[ix(i + g)], L = Math.hypot(b.x - a.x, b.y - a.y) || 1, nx = -(b.y - a.y) / L, ny = (b.x - a.x) / L; return { p, nx, ny, l: ray(p, nx, ny, 2 * r + 4), r: ray(p, -nx, -ny, 2 * r + 4) }; });
+    const ml = med(S.map(s => s.l)), mr = med(S.map(s => s.r));
+    for (const s of S) { s.l = Math.max(1, s.l > 1.3 * ml ? ml : s.l); s.r = Math.max(1, s.r > 1.3 * mr ? mr : s.r); }
+    const stn = [], col = [], ext = PULL_SATIN / 2;
+    for (let i = 1; i < m; i++) { const d = Math.hypot(S[i].p.x - S[i - 1].p.x, S[i].p.y - S[i - 1].p.y); laid += d * (S[i].l + S[i].r); rl += d; const A = S[i - 1], B = S[i], e = k => Math.hypot(B.p.x + B.nx * k[1] - A.p.x - A.nx * k[0], B.p.y + B.ny * k[1] - A.p.y - A.ny * k[0]); if (Math.max(e([A.l, B.l]), e([-A.r, -B.r])) > 2 * SATIN_SPACING) fan += d; rw += d * (S[i].l + S[i].r) / 2; }
+    S.forEach((s, i) => {
+      const k = i % 2 ? -(s.r + ext) : s.l + ext, mid = (s.l - s.r) / 2; col.push([s.p.x + s.nx * k + x0, s.p.y + s.ny * k + y0]);
+      stn.push({ x: s.p.x + s.nx * mid + x0, y: s.p.y + s.ny * mid + y0, nx: s.nx, ny: s.ny, h: (s.l + s.r) / 2 });
+      if (i) { const a = S[i - 1], n = Math.ceil(2 * SATIN_SPACING); for (let t = 0; t <= n; t++) { const f = t / n, mixx = (u, v) => u + (v - u) * f, ax = mixx(a.p.x + a.nx * a.l, s.p.x + s.nx * s.l), ay = mixx(a.p.y + a.ny * a.l, s.p.y + s.ny * s.l), bx = mixx(a.p.x - a.nx * a.r, s.p.x - s.nx * s.r), by = mixx(a.p.y - a.ny * a.r, s.p.y - s.ny * s.r), e = Math.ceil(2 * Math.hypot(bx - ax, by - ay)) || 1;
+        for (let u = 0; u <= e; u++) { const X = Math.round(ax + (bx - ax) * u / e), Y = Math.round(ay + (by - ay) * u / e); if (X >= 0 && Y >= 0 && X < cw && Y < ch) cover[Y * cw + X] = 1; } } }
+    });
+    if (ml + mr > STROKE_MAX) return null;
+    columns.push(...pairUnder(underlayCols(stn, UL_SATIN), col));
+  }
+  let hit = 0, hit0 = 0, spill = 0, area = 0; const near = dilateSquare(crop, cw, ch, 1), grown = dilateSquare(cover, cw, ch, 1);
+  for (let i = 0; i < crop.length; i++) { if (crop[i]) { area++; if (grown[i]) hit0++; } if (cover[i] && !near[i]) spill++; }
+  // small bare patches (a short foot, a wedge where two strokes part) get a little satin of their own, sewn first
+  let patches = [];
+  if (hit0 >= 0.8 * area) {
+    const bare = new Uint8Array(cw * ch); for (let i = 0; i < bare.length; i++) bare[i] = crop[i] && !grown[i] ? 1 : 0;
+    const big = components(bare, cw, ch), keep = new Uint8Array(cw * ch);
+    for (const b of big.comps) { let deep = 0; const M = cropMask(big.lab, cw, b), D = strokeWidths(M.m, M.bw, M.bh); deep = D.widest; if (b.area >= 12 && deep >= 5) for (let y = b.minY; y <= b.maxY; y++) for (let x = b.minX; x <= b.maxX; x++) if (big.lab[y * cw + x] === b.id) keep[y * cw + x] = 1; }
+    const wide = dilateSquare(keep, cw, ch, 3); for (let i = 0; i < wide.length; i++) if (!crop[i]) wide[i] = 0;
+    const pc = components(wide, cw, ch);
+    for (const b of pc.comps) { const st = satinStitches(pc.lab, cw, b).map(p => ({ x: p.x + x0, y: p.y + y0, c: p.c, g: p.g === G_UNDER ? G_PATCH - 1 : G_PATCH })); if (st.length > 3) { patches.push(st); laid += b.area; for (let i = 0; i < pc.lab.length; i++) if (pc.lab[i] === b.id) grown[i] = 1; } }
+  }
+  for (let i = 0; i < crop.length; i++) if (crop[i] && grown[i]) hit++;
+  const rm = rw / (rl || 1), miss = new Uint8Array(crop.length); let gap = 0; for (let i = 0; i < crop.length; i++) miss[i] = crop[i] && !grown[i] ? 1 : 0;
+  const md = distMap(miss, cw, ch); for (let i = 0; i < md.length; i++) if (md[i] > gap) gap = md[i];   // one visible bare patch is worse than many slivers
+  if (strokeSatin.log) strokeSatin.log({ x: c.minX, y: c.minY, hit: +(hit / area).toFixed(3), spill: +(spill / area).toFixed(3), laid: +(laid / area).toFixed(2), wide: +(mxd / rm).toFixed(2), gap: +(gap / rm).toFixed(2), rm: +rm.toFixed(1), fan: +(fan / rl).toFixed(2), pieces: pieces.length });
+  if (!columns.length || hit < STROKE_COVER * area || spill > STROKE_SPILL * area || laid > STROKE_OVER * area || mxd > 2.3 * rm || fan > 0.15 * rl || gap > Math.max(3, 0.35 * rm) || patches.length > 1 + pieces.length) return null;
+  let out = []; for (const st of patches) out = seqRuns(out, st);
+  return seqRuns(out, joinColumns(columns));
 }
 
 // running stitch along the centre line of a drawn stroke
@@ -1591,19 +1842,19 @@ function satinBorder(lab, w, h, c, width, start) {
       let best = Infinity;
       loops.forEach((lp, j) => lp.top.forEach((p, m) => { const d = Math.hypot(p[0] - cur[0], p[1] - cur[1]); if (d < best) { best = d; k = j; i0 = m; } }));
     }
-    const lp = loops.splice(k, 1)[0], pts = lp.top.slice(i0).concat(lp.top.slice(0, i0)); pts.push(pts[0]); // start near the needle, close the loop
+    const loopNo = ++COLNO, lp = loops.splice(k, 1)[0], pts = lp.top.slice(i0).concat(lp.top.slice(0, i0)); pts.push(pts[0]); // start near the needle, close the loop
     // underlay first, starting at the same place the satin starts, so the needle does not have to travel
     const rs = lp.stn.slice(i0).concat(lp.stn.slice(0, i0)), under = underlayCols(rs.concat([rs[0]]), UL_SATIN);
     if (under.length) {
-      const u = joinColumns(under), f = u[0];
-      if (cur && Math.hypot(f.x - cur[0], f.y - cur[1]) <= JUMP_GAP) u[0] = { x: f.x, y: f.y, c: "S" };
+      const u = joinColumns(under).map(p => Object.assign(p, { g: G_BUNDER, q: loopNo })), f = u[0];
+      if (cur && Math.hypot(f.x - cur[0], f.y - cur[1]) <= JUMP_GAP) u[0] = Object.assign({}, f, { c: "S" });
       for (const q of u) out.push(q);
       cur = [u[u.length - 1].x, u[u.length - 1].y];
     }
-    out.push({ x: pts[0][0], y: pts[0][1], c: (!cur || Math.hypot(pts[0][0] - cur[0], pts[0][1] - cur[1]) > JUMP_GAP) ? "J" : "S" });
+    out.push({ x: pts[0][0], y: pts[0][1], c: (!cur || Math.hypot(pts[0][0] - cur[0], pts[0][1] - cur[1]) > JUMP_GAP) ? "J" : "S", g: G_BORDER, q: loopNo });
     let prev = pts[0];
     for (let i = 1; i < pts.length; i++) {
-      for (const q of splitLine(prev, pts[i], SATIN_MAX)) out.push({ x: q[0], y: q[1], c: "S" });
+      for (const q of splitLine(prev, pts[i], SATIN_MAX)) out.push({ x: q[0], y: q[1], c: "S", g: G_BORDER, q: loopNo });
       prev = pts[i];
     }
     cur = prev;
@@ -1671,21 +1922,23 @@ function hasHole(lab, w, c) {
 }
 
 function stitchesForComponent(lab, w, h, c, kind, angle, outline, spacing, outlineStyle, borderWidth, layers, isOutline, isStroke) {
-  const ext = PULL_FILL / 2;
+  const ext = PULL_FILL / 2; let strokes = null; const wasAuto = kind === "auto";
   if (kind === "auto") {
     kind = classify(lab, w, c);
     // a zigzag down the middle only suits a narrow stripe of colour; wider bent areas fan out at the corners, so fill them
-    if (kind === "satin-line" && !isOutline) { const { m, bw, bh } = cropMask(lab, w, c); if (thickness(m, bw, bh) > BAND_MAX) kind = "fill"; }
+    if (kind === "satin-line" && !isOutline) { const { m, bw, bh } = cropMask(lab, w, c); if (thickness(m, bw, bh) > BAND_MAX && !(strokes = strokeSatin(lab, w, c))) kind = "fill"; }
+    // a compact letter (a, e, B, 8) fills its box like a solid shape but is still made of strokes
+    else if (kind === "fill" && !isOutline) { const { m, bw, bh } = cropMask(lab, w, c), t = thickness(m, bw, bh); if (t >= OUTLINE_MIN_SATIN && t <= STROKE_MAX && c.area >= 4.5 * t * t && (strokes = strokeSatin(lab, w, c))) kind = "satin-line"; }
   }
   if (isOutline && !isStroke && (kind === "run" || kind === "satin-line") && isBlob(lab, w, c)) kind = "fill";
   // a ring or border set to plain satin would zigzag across its hole: follow the band instead
-  if (kind === "satin" && (isOutline || hasHole(lab, w, c))) kind = "satin-line";
+  if (kind === "satin" && (isOutline || hasHole(lab, w, c))) kind = !isOutline && wasAuto && !(strokes = strokeSatin(lab, w, c)) ? "fill" : "satin-line";   // (a wide panel with windows in it is a fill)
   let st = [], split = 0;
   if (kind === "fill") st = fillLayered(lab, w, c, angle, spacing, layers, ext);
   else if (kind === "cross") st = fillAngled(lab, w, c, angle, spacing * 2).concat(fillAngled(lab, w, c, angle + 90, spacing * 2));
   else if (kind === "satin") st = satinStitches(lab, w, c);
   else if (kind === "satin-line") {
-    st = satinLineStitches(lab, w, c, isOutline ? borderWidth : 0);
+    st = strokes || ((!isOutline || isStroke) && !borderWidth && strokeSatin(lab, w, c)) || satinLineStitches(lab, w, c, isOutline ? borderWidth : 0);
     if (!st || !st.length) { kind = "fill"; st = fillLayered(lab, w, c, angle, spacing, layers, ext); } // blob or tiny shape: no centre line
   }
   // borders: always for "run" (it is the whole stitch), optional for fills, never for satin or satin line
@@ -1695,14 +1948,15 @@ function stitchesForComponent(lab, w, h, c, kind, angle, outline, spacing, outli
     if (outlineStyle === "satin") { const last = st[st.length - 1]; st = st.concat(satinBorder(lab, w, h, c, borderWidth || 20, last ? [last.x, last.y] : null)); }
     else st = st.concat(runPasses(contourOutlines(lab, w, h, c), RUN_PASSES));
   }
-  return { st, kind, split };
+  if (split) st = st.slice(0, split).concat(rank(st.slice(split), G_BORDER));
+  return { st: rank(st, G_TOP), kind, split };
 }
 
 // just the border of one shape (used when borders are sewn in their own black thread)
 function borderOnly(lab, w, h, c, style, borderWidth) {
   const st = style === "satin" ? satinBorder(lab, w, h, c, borderWidth || 20, null) : runPasses(contourOutlines(lab, w, h, c), RUN_PASSES);
   if (st.length && st[0].c !== "J") st[0] = Object.assign({}, st[0], { c: "J" });
-  return st;
+  return rank(st, G_BORDER);
 }
 
 const SLIVER_ROUNDS = 3, OUTLINE_MAX = 60, OUTLINE_TOUCH = 0.3, OUTLINE_MIN_SATIN = 10;
@@ -1903,7 +2157,7 @@ function thinKind(lab, w, c) {
     const P = projectShape(lab, w, c);
     if (c.area / (Math.max(P.amax - P.amin, 1) * Math.max(P.bmax - P.bmin, 1)) < 0.6) return null;
   }
-  return widest <= THIN_RUN ? "run" : "satin-line";
+  return widest <= THIN_RUN ? "run" : widest <= BAND_MAX ? "satin-line" : "satin-stroke";
 }
 
 // The parts of one colour layer as shapes. A loop the user drew around a detail (points as 0..1 of the picture) cuts
@@ -1929,6 +2183,27 @@ function layerParts(mask, w, h, splits) {
   const out = [];
   for (const [m, detail] of masks) { const { lab, comps } = components(m, w, h); for (const c of comps) out.push({ lab, c, detail, user: detail }); }
   return out;
+}
+
+// The page showing through a letter (the hole of an O, A or 4) or a ring is not a white shape. True when the hole is
+// bordered by one single stroke that stands alone on the background, and is not large for that stroke's width (a large
+// one is an outlined white shape). Faces, shirts and windows fail this: other colours touch them or the area around them.
+const HOLE_RATIO = 6, HOLE_STROKE = 7;
+function isLetterHole(labels, lab, w, h, c, bg) {
+  const n = w * h, x0 = Math.max(0, c.minX - 4), x1 = Math.min(w - 1, c.maxX + 4), y0 = Math.max(0, c.minY - 4), y1 = Math.min(h - 1, c.maxY + 4), ring = [];
+  const nearC = (x, y) => { for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < w && Y < h && lab[Y * w + X] === c.id) return true; } return false; };
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const i = y * w + x; if (lab[i] !== c.id && labels[i] !== bg && nearC(x, y)) ring.push(i); }
+  if (ring.length < 12) return false;
+  const cnt = new Map(); for (const i of ring) cnt.set(labels[i], (cnt.get(labels[i]) || 0) + 1);
+  const [ink, k] = [...cnt].sort((a, b) => b[1] - a[1])[0]; if (k < 0.97 * ring.length) return false;
+  const m = new Uint8Array(n), q = [ring.find(i => labels[i] === ink)]; m[q[0]] = 1;
+  for (let a = 0; a < q.length; a++) { const i = q[a], x = i % w; for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, i - w, i + w]) if (j >= 0 && j < n && !m[j] && labels[j] === ink) { m[j] = 1; q.push(j); } }
+  let same = 0; for (const i of ring) if (m[i]) same++; if (same < 0.97 * ring.length) return false;   // something of the same colour inside the hole
+  const { width, widest } = strokeWidths(m, w, h);
+  // ink up to 5 mm wide around the hole can be a letter, thick and thin strokes included; anything wider must clearly be a band
+  if (q.length < (widest <= 50 ? 3.5 : HOLE_STROKE) * widest * widest || Math.sqrt(c.area) > HOLE_RATIO * (width + widest) / 2) return false;
+  let edge = 0, other = 0; const d = dilateSquare(m, w, h, 3); for (let i = 0; i < n; i++) if (d[i] && !m[i]) { edge++; if (labels[i] !== bg) other++; }
+  return other <= 0.05 * edge;
 }
 
 // A point well inside a shape (0..1 of the picture). It identifies the shape: a manual setting is stored with this
@@ -1957,13 +2232,15 @@ function analyseDesign(design) {
       if (prev) {
         const dx = p.x - prev.x, dy = p.y - prev.y, len = Math.hypot(dx, dy);
         if (p.c !== "S") { if (len > CHECK.jump) issues.jump.push({ x: p.x, y: p.y, t: (len / 10).toFixed(0) + " mm jump" }); last = null; streak = 0; }
-        else if (len > 0) {
+        else if (p.k) {   // a lock is meant to be tiny and to go back and forth: only its thread counts
+          const key = Math.floor(p.x / CHECK.cell) + "," + Math.floor(p.y / CHECK.cell); cells.set(key, (cells.get(key) || 0) + len); last = null; streak = 0;
+        } else if (len > 0) {
           const sg = { x: p.x, y: p.y, len, ux: dx / len, uy: dy / len, sat: false };
           if (last && last.ux * sg.ux + last.uy * sg.uy < -0.35 && len > 3 && last.len > 3) { streak++; if (streak >= 4) for (let k = 0; k < Math.min(streak + 1, segs.length); k++) segs[segs.length - 1 - k].sat = true; sg.sat = streak >= 4; }
           else streak = 0;
           segs.push(sg); last = sg;
           if (len > CHECK.long) issues.long.push({ x: p.x, y: p.y, t: (len / 10).toFixed(1) + " mm stitch" });
-          else if (len < CHECK.tiny - 0.05 && prev.c === "S") issues.tiny.push({ x: p.x, y: p.y, t: (len / 10).toFixed(2) + " mm stitch" });
+          else if (len < CHECK.tiny - 0.05 && prev.c === "S" && !prev.k) issues.tiny.push({ x: p.x, y: p.y, t: (len / 10).toFixed(2) + " mm stitch" });
           const key = Math.floor(p.x / CHECK.cell) + "," + Math.floor(p.y / CHECK.cell);
           cells.set(key, (cells.get(key) || 0) + len);
         } else last = null;
@@ -2008,6 +2285,8 @@ function buildDesign(rgba, w, h, opt) {
   SATIN_SPACING = (opt.satinSpacing || 2.5) / dens; RUN_STITCH = opt.runLength || 20; RUN_PASSES = opt.runPasses || "single"; PLAN_TRAVEL = opt.pathPlan !== false;
   const k = opt.colors;
   const { labels, centers, clear } = quantizeAlpha(rgba, w, h, k);
+  mergeCloseColors(labels, centers, clear);
+  dropBlendColors(rgba, labels, centers, w, h, clear);
   const bg = clear >= 0 ? clear : backgroundLabel(labels, w, h, centers.length);
   const { objs, tuck } = segmentObjects(labels, w, h, bg, centers.length, opt.outlineMode || "auto", centers, clear, solidPixels(rgba, labels, centers, clear));
   const design = [], objects = [], pick = new Int32Array(w * h).fill(-1), edits = opt.objectEdits || [];
@@ -2038,7 +2317,8 @@ function buildDesign(rgba, w, h, opt) {
       }
       const chosen = (ed && (ed.type || ed.border)) || (opt.overrides && opt.overrides[kcount + 1]);
       const thin = !chosen && !line && kind === "fill" && !opt.borderWidth ? thinKind(lab, w, c) : null;
-      if (thin) { kind = thin === "satin-line" && style !== "satin" ? "run" : thin; border = false; }
+      if (thin) { kind = thin === "satin-stroke" ? "satin-line" : thin === "satin-line" && style !== "satin" ? "run" : thin; border = false; }   // over 1.5 mm a single line would leave the stroke bare
+      if (!chosen && L.ci === bg && clear < 0 && isLetterHole(labels, lab, w, h, c, bg)) kind = "skip";   // still selectable: choosing a stitch type sews it
       if (kind === "skip") { obj.kind = "skip"; continue; }
       // a fill that already has a satin outline on top needs no border of its own
       // black borders: the fill is sewn without its border, which goes to one shared black thread sewn last
@@ -2050,14 +2330,14 @@ function buildDesign(rgba, w, h, opt) {
         if (blackB && (r.kind === "fill" || r.kind === "cross")) bs = borderOnly(lab, w, h, c, style, opt.borderWidth || 0);
       } finally { RUN_STITCH = runBase; }
       if (blackB && (r.kind === "fill" || r.kind === "cross")) {
-        if (bs.length) { blk.st = blk.st.concat(bs); blk.units.push({ st: bs, rev: false }); blk.used[style === "satin" ? "satin-line" : "run"] = (blk.used[style === "satin" ? "satin-line" : "run"] || 0) + 1; }
+        if (bs.length) { blk.st = blk.st.concat(bs); blk.units.push({ st: bs, rev: true, sh: "b" + id, kind: "border" }); blk.used[style === "satin" ? "satin-line" : "run"] = (blk.used[style === "satin" ? "satin-line" : "run"] || 0) + 1; }
       }
       obj.kind = r.kind; obj.stitches = r.st.filter(p => p.c === "S").length;
       G.st = G.st.concat(r.st); G.used[r.kind] = (G.used[r.kind] || 0) + 1;
-      // one shape's stitches: the path planner may reorder these, and may sew one backwards when that is safe (not a fill with a border on top)
+      // one shape's stitches: the path planner may flip and reorder these within what lies on what (see above)
       if (r.st.length) {
-        if (r.split > 0 && r.split < r.st.length) { G.units.push({ st: r.st.slice(0, r.split), rev: true }, { st: r.st.slice(r.split), rev: true }); }   // fill, then its border loops
-        else G.units.push({ st: r.st, rev: ["run", "satin-line", "satin"].includes(r.kind) || ((r.kind === "fill" || r.kind === "cross") && !border) });
+        if (r.split > 0 && r.split < r.st.length) { G.units.push({ st: r.st.slice(0, r.split), rev: true, sh: id, kind: r.kind }, { st: r.st.slice(r.split), rev: true, sh: id, kind: "border" }); }   // fill, then its border loops
+        else G.units.push({ st: r.st, rev: true, sh: id, kind: r.kind });
       }
     }
     grp.forEach((G, g) => {
@@ -2090,7 +2370,7 @@ function buildDesign(rgba, w, h, opt) {
     if (kst.length) design.unshift({ rgb: best.rgb.slice(), st: kst, used: { knockdown: 1 }, key: "kd", ckey: -1, knock: true, outline: false, objs: [], units: [{ st: kst, rev: true }], tag: "flattens towel loops" });
   }
   applyThreadOrder(design, opt.order);
-  planPaths(design, { on: opt.pathPlan !== false, travelMax: opt.travelMax == null ? 20 : opt.travelMax, rowGap: opt.spacing / dens });
+  planPaths(design, { on: opt.pathPlan !== false, travelMax: opt.travelMax == null ? 20 : opt.travelMax, rowGap: opt.spacing / dens, locks: opt.locks !== false });
   design.objects = objects; design.pick = pick; design.w = w; design.h = h;
   return design;
 }
@@ -2129,7 +2409,7 @@ function buildTestPatch(base, kind) {
     for (const L of d) {
       let M = byKey.get(L.ckey);
       if (!M) { M = { rgb: L.rgb.slice(), st: [], used: {}, key: merged.length + 1, ckey: L.ckey, later: 0, outline: false, objs: [], units: [], tag: L.knock ? "flattens loops (each square)" : "test patch", knock: !!L.knock }; byKey.set(L.ckey, M); merged.push(M); }
-      const moved = L.st.map(p => ({ x: p.x + dx, y: p.y + dy, c: p.c, t: p.t }));
+      const moved = L.st.map(p => ({ x: p.x + dx, y: p.y + dy, c: p.c, t: p.t, k: p.k }));
       if (moved.length) moved[0].c = "J";
       M.st = M.st.concat(moved);
       for (const k in L.used) M.used[k] = (M.used[k] || 0) + L.used[k];
@@ -2137,7 +2417,7 @@ function buildTestPatch(base, kind) {
   });
   merged.forEach((M, i) => { M.units = [{ st: M.st, rev: false }]; });
   merged.objects = []; merged.pick = new Int32Array(W * H).fill(-1); merged.w = W; merged.h = H;
-  merged.planCfg = { on: false, travelMax: 0 }; merged.patch = { kind, labels, cols: PATCH_COLS, cell: PATCH_CELL, gap: PATCH_GAP, rgba };
+  merged.planCfg = { on: false, travelMax: 0, rowGap: base.spacing / (1 + (base.densityPct || 0) / 100), locks: base.locks !== false }; merged.patch = { kind, labels, cols: PATCH_COLS, cell: PATCH_CELL, gap: PATCH_GAP, rgba };
   return merged;
 }
 
@@ -2164,39 +2444,82 @@ function reverseRun(st) {
   const segs = []; let cur = null;
   for (const p of st) { if (p.c === "J" || !cur) { cur = []; segs.push(cur); } cur.push(p); }
   const out = [];
-  for (let i = segs.length - 1; i >= 0; i--) segs[i].slice().reverse().forEach((p, k, r) => out.push({ x: p.x, y: p.y, c: k === 0 ? "J" : "S", t: k ? r[k - 1].t : 0 }));
+  for (let i = segs.length - 1; i >= 0; i--) segs[i].slice().reverse().forEach((p, k, r) => out.push({ x: p.x, y: p.y, c: k === 0 ? "J" : "S", t: k ? r[k - 1].t : 0, g: p.g, q: p.q }));
   return out;
 }
 function countJumps(design) { let n = 0; for (const L of design) for (const p of L.st) if (p.c !== "S") n++; return n; }
 // Travel is only worth sewing when later stitching hides it. Anything that would still show on the finished piece
 // becomes a jump instead. "Later" means any thread sewn after it, so walk the design backwards, painting what covers what.
 const COVER_R = 2, TRAVEL_HIDDEN = 0.97, TRAVEL_SHORT = 10;   // thread half-width, share that must be covered, 1 mm
-function jumpUnlessHidden(design, rowGap) {
+// A way from a to b that stays where later stitching will cover it (cover = everything sewn after this point). Bare spots
+// cost a lot, so the route goes around; null when it would still show or be too long.
+const ROUTE_CELL = 4, ROUTE_MAX = 400, ROUTE_DIRECT = 300, ROUTE_BARE = 12, ROUTE_SHOW = 8, SHOW_THROUGH = 25, ROUTE_LIGHT = 3, LIGHT_MAX = 80, HOP_SEWN = 15;   // 0.1 mm units; at most 0.8 mm may show
+function hiddenRoute(cover, w, h, ax, ay, bx, by) {
+  const direct = Math.hypot(bx - ax, by - ay); if (direct > ROUTE_DIRECT) return null;
+  const limit = Math.min(ROUTE_MAX, 2.5 * direct + 100), pad = Math.ceil((limit - direct) / 2) + ROUTE_CELL, g = ROUTE_CELL;
+  const X0 = Math.max(0, Math.floor(Math.min(ax, bx) - pad)), Y0 = Math.max(0, Math.floor(Math.min(ay, by) - pad)), X1 = Math.min(w - 1, Math.ceil(Math.max(ax, bx) + pad)), Y1 = Math.min(h - 1, Math.ceil(Math.max(ay, by) + pad));
+  const gw = Math.floor((X1 - X0) / g) + 1, gh = Math.floor((Y1 - Y0) / g) + 1, N = gw * gh;
+  const at = (x, y) => Math.min(gh - 1, Math.max(0, Math.round((y - Y0) / g))) * gw + Math.min(gw - 1, Math.max(0, Math.round((x - X0) / g)));
+  const s = at(ax, ay), t = at(bx, by), D = new Float32Array(N).fill(1e9), from = new Int32Array(N).fill(-1), maxC = limit / g + 2 * ROUTE_BARE * 3 + ROUTE_LIGHT * LIGHT_MAX / g, buckets = [[s]]; D[s] = 0;
+  for (let b = 0; b < buckets.length && b <= maxC && D[t] > b; b++) for (const i of buckets[b] || []) {
+    if (Math.floor(D[i]) !== b) continue;
+    const cx = i % gw, cy = (i / gw) | 0;
+    for (let k = 0; k < 8; k++) {
+      const nx = cx + D8[k][0], ny = cy + D8[k][1]; if (nx < 0 || ny < 0 || nx >= gw || ny >= gh) continue;
+      const j = ny * gw + nx, d = D[i] + (k % 2 ? 1.414 : 1) * [ROUTE_BARE, 1, ROUTE_LIGHT][cover[(Y0 + ny * g) * w + X0 + nx * g]];
+      if (d < D[j] - 1e-4) { D[j] = d; from[j] = i; const q = Math.floor(d); (buckets[q] = buckets[q] || []).push(j); }
+    }
+  }
+  if (from[t] < 0 && s !== t) return null;
+  const raw = []; for (let i = t; i >= 0 && i !== s; i = from[i]) raw.push([X0 + (i % gw) * g, Y0 + ((i / gw) | 0) * g]);
+  raw.reverse(); if (raw.length) raw.pop();
+  const full = [[ax, ay], ...raw, [bx, by]];
+  for (const eps of [4, 1.5]) {
+    const P = rdp(full, eps); let len = 0, bare = 0, light = 0;
+    for (let i = 1; i < P.length; i++) { const L = Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]), n = Math.max(1, Math.ceil(L)); len += L; for (let k = 1; k <= n; k++) { const v = cover[Math.round(P[i - 1][1] + (P[i][1] - P[i - 1][1]) * k / n) * w + Math.round(P[i - 1][0] + (P[i][0] - P[i - 1][0]) * k / n)]; if (!v) bare += L / n; else if (v === 2) light += L / n; } }
+    if (len <= limit && bare <= ROUTE_SHOW && light <= LIGHT_MAX) return P;
+  }
+  return null;
+}
+function jumpUnlessHidden(design, rowGap, routes) {
   // a stitch lying between the rows of a fill (rows are `rowGap` apart) is hidden by that fill
   const HR = Math.max(COVER_R, Math.min(6, Math.ceil((rowGap || 0) / 2) + 1));
   let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
   for (const L of design) for (const p of L.st) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
   if (x0 > x1) return;
   x0 = Math.floor(x0) - 3; y0 = Math.floor(y0) - 3;
-  const w = Math.ceil(x1) - x0 + 4, h = Math.ceil(y1) - y0 + 4, cover = new Uint8Array(w * h);
+  const w = Math.ceil(x1) - x0 + 4, h = Math.ceil(y1) - y0 + 4, tone = new Uint8Array(w * h), cover = new Uint8Array(w * h);   // tone: 1 + brightness of the darkest thread sewn later; cover: does that hide the thread being planned?
   const along = (a, b, f) => { const n = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y))); for (let i = 0; i <= n; i++) f(Math.round(a.x + (b.x - a.x) * i / n) - x0, Math.round(a.y + (b.y - a.y) * i / n) - y0); };
-  const paint = (x, y) => { for (let dy = -HR; dy <= HR; dy++) for (let dx = -HR; dx <= HR; dx++) if (dx * dx + dy * dy <= HR * HR) cover[(y + dy) * w + x + dx] = 1; };
+  const paint = (x, y) => { for (let dy = -HR; dy <= HR; dy++) for (let dx = -HR; dx <= HR; dx++) if (dx * dx + dy * dy <= HR * HR) { const q = (y + dy) * w + x + dx; cover[q] = 1; if (!tone[q] || shade < tone[q]) tone[q] = shade; } };
+  let shade = 1;
   for (let li = design.length - 1; li >= 0; li--) {
     const st = design[li].st, out = [];   // built back to front
-    // thread of the same colour already lying there hides a travel stitch just as well as a later layer would
-    const own = new Uint8Array(w * h);
-    for (let k = 1; k < st.length; k++) if (st[k].c === "S" && !st[k].t) along(st[k - 1], st[k], (x, y) => { for (let dy = -HR; dy <= HR; dy++) for (let dx = -HR; dx <= HR; dx++) if (dx * dx + dy * dy <= HR * HR) own[(y + dy) * w + x + dx] = 1; });
+    // a thread shows through a lighter color sewn over it (red under yellow), so its own color or a darker one is preferred (1) and only a short way may lie under a lighter one (2)
+    shade = 1 + Math.min(254, Math.round(design[li].rgb ? lum(design[li].rgb) : 0));
+    for (let i = 0; i < tone.length; i++) cover[i] = !tone[i] ? 0 : tone[i] <= shade + SHOW_THROUGH ? 1 : 2;
+    // from st[j] to st[i], built back to front: hidden route, or a jump
+    const go = (j, i) => {
+      const P = routes ? hiddenRoute(cover, w, h, st[j].x - x0, st[j].y - y0, st[i].x - x0, st[i].y - y0) : null;
+      if (!P) {   // a hop of 1.5 mm or less is sewn: as a jump it would leave the same bit of thread, only loose
+        const hop = routes && Math.hypot(st[i].x - st[j].x, st[i].y - st[j].y) <= HOP_SEWN;
+        out.push(Object.assign({}, st[i], { c: hop ? "S" : "J", t: hop ? 1 : 0 })); return;
+      }
+      const pts = []; for (let k = 1; k < P.length; k++) for (const q of splitLine(P[k - 1], P[k], FILL_STITCH)) pts.push(q);
+      pts.pop(); out.push(Object.assign({}, st[i], { c: "S", t: 1 }));
+      for (let k = pts.length - 1; k >= 0; k--) out.push({ x: pts[k][0] + x0, y: pts[k][1] + y0, c: "S", t: 1 });
+    };
     for (let i = st.length - 1; i >= 0; i--) {
       const p = st[i];
       if (p.c === "S" && p.t && i > 0) {
         let j = i; while (j > 0 && st[j].c === "S" && st[j].t) j--;   // st[j] is where this stretch of travel starts
         let len = 0, seen = 0, hid = 0;
-        for (let k = j + 1; k <= i; k++) { len += Math.hypot(st[k].x - st[k - 1].x, st[k].y - st[k - 1].y); along(st[k - 1], st[k], (x, y) => { seen++; hid += cover[y * w + x] | own[y * w + x]; }); }
-        if (len > TRAVEL_SHORT && hid < seen * TRAVEL_HIDDEN) out.push({ x: p.x, y: p.y, c: "J" });
+        for (let k = j + 1; k <= i; k++) { len += Math.hypot(st[k].x - st[k - 1].x, st[k].y - st[k - 1].y); along(st[k - 1], st[k], (x, y) => { seen++; if (cover[y * w + x] === 1) hid++; }); }
+        if (len > TRAVEL_SHORT && hid < seen * TRAVEL_HIDDEN) go(j, i);
         else for (let k = i; k > j; k--) out.push(st[k]);
         i = j + 1;
         continue;
       }
+      if (p.c !== "S" && i > 0) { go(i - 1, i); continue; }
       out.push(p);
       if (p.c === "S" && i > 0) along(st[i - 1], p, paint);
     }
@@ -2209,23 +2532,36 @@ function planPaths(design, cfg) {
   design.planCfg = cfg;
   const asIs = L => { const o = []; for (const u of L.units) for (const p of u.st) o.push(p); return o; };
   const before = design.map(asIs);
-  const cost = (a, b) => { const d = Math.hypot(a.x - b.x, a.y - b.y); return (tm > 0 && d <= tm) ? d * 0.3 : 40 + d; };
+  const cost = (a, b) => { const d = Math.hypot(a.x - b.x, a.y - b.y); if (tm > 0 && a.sh !== undefined && a.sh === b.sh && b.g > a.g && d <= TRY_TRAVEL) return d * 0.3;   // inside one shape, on the way to a layer that covers the trip
+    return (tm > 0 && d <= tm) ? d * 0.3 : 40 + d; };
   const planStart = Date.now();
   let prev = null, jb = 0;
   for (const rec of before) for (const p of rec) if (p.c !== "S") jb++;
   design.forEach((L, li) => {
-    // a stroke with inner jumps is ordered as separate strokes; closed loops can be entered anywhere
-    const parts = [];
+    // a shape is cut into paths at its jumps and wherever a new layer starts; closed loops can be entered anywhere
+    const parts = []; let own = 0;
     for (const u of on ? L.units : []) {
-      if (!u.rev) { parts.push(u); continue; }
-      let seg = null;
-      for (const p of u.st) { if (p.c === "J" || !seg) { seg = []; parts.push({ st: seg, rev: true }); } seg.push(p); }
+      const sh = u.sh === undefined ? "u" + own++ : u.sh;
+      if (!u.rev) { parts.push({ st: u.st, rev: false, sh, g: 0 }); continue; }
+      let seg = null, link = null, prevPart = null;
+      for (const p of u.st) {
+        if (p.lk && seg && (link || p.g !== seg.g)) { (link = link || []).push(p); continue; }   // the way from one layer to the next: only used when they follow each other
+        if (p.c === "J" || !seg || p.g !== seg.g) { prevPart = seg; seg = { st: [], rev: true, sh, g: p.g, q: p.q, from: p.c === "J" ? null : prevPart, route: link }; link = null; parts.push(seg); }
+        else if (p.q !== seg.q) seg.q = undefined;   // several columns in one path: it has to respect all of them
+        seg.st.push(p);
+      }
     }
-    const U = parts.filter(u => u.st.length > 1).map(u => {
-      const first = u.st[0], last = u.st[u.st.length - 1];
+    const keep = parts.filter(u => u.st.length > 1), U = keep.map(u => {
+      const first = u.st[0], last = u.st[u.st.length - 1], end = p => ({ x: p.x, y: p.y, sh: u.sh, g: u.g });
       const loop = u.rev && u.st.length >= 8 && Math.hypot(first.x - last.x, first.y - last.y) <= 4 && u.st.every((p, i) => !i || p.c === "S");
-      return { st: u.st.map((p, i) => i ? p : Object.assign({}, p, { c: "J" })), rev: u.rev, s: first, e: last, loop };
+      // travel inside a path is hidden by the rows sewn after it, so such a path only runs one way
+      let tl = 0; for (let i = 1; i < u.st.length; i++) if (u.st[i].t) tl += Math.hypot(u.st[i].x - u.st[i - 1].x, u.st[i].y - u.st[i - 1].y);
+      return { st: u.st.map((p, i) => i ? p : Object.assign({}, p, { c: "J" })), rev: u.rev && (u.g === G_UNDER || tl <= TRAVEL_SHORT), s: end(first), e: end(last), loop: loop && !tl, from: keep.indexOf(u.from), route: u.route };
     });
+    // what has to be sewn before what
+    const pre = U.map(() => []), post = U.map(() => []), byShape = new Map();
+    keep.forEach((u, i) => { if (u.rev) { if (!byShape.has(u.sh)) byShape.set(u.sh, []); byShape.get(u.sh).push(i); } });
+    for (const list of byShape.values()) for (const i of list) for (const k of list) if (keep[i].g < keep[k].g && (keep[i].q === keep[k].q || keep[i].q === undefined || keep[k].q === undefined)) { pre[k].push(i); post[i].push(k); }
     const n = U.length;
     if (n === 0) { L.st = before[li]; if (L.st.length) prev = L.st[L.st.length - 1]; return; }
     const Sp = k => k.r ? U[k.i].e : U[k.i].s, Ep = k => k.r ? U[k.i].s : U[k.i].e;
@@ -2234,12 +2570,12 @@ function planPaths(design, cfg) {
     const deadline = Date.now() + (Date.now() - planStart > 1500 ? 30 : 300);   // keep the page responsive: about 1.5 s for the whole design
     // nearest neighbour from a given first shape (or from the previous thread's last point)
     const nn = first => {
-      const used = new Uint8Array(n), seq = []; let at = prev;
-      const take = k => { used[k.i] = 1; seq.push(k); at = Ep(k); };
+      const used = new Uint8Array(n), wait = pre.map(a => a.length), seq = []; let at = prev;
+      const take = k => { used[k.i] = 1; for (const x of post[k.i]) wait[x]--; seq.push(k); at = Ep(k); };
       if (first) take(first);
       while (seq.length < n) {
         let best = null, bc = Infinity;
-        for (let i = 0; i < n; i++) if (!used[i]) for (const r of (U[i].rev ? [0, 1] : [0])) {
+        for (let i = 0; i < n; i++) if (!used[i] && !wait[i]) for (const r of (U[i].rev ? [0, 1] : [0])) {
           const k = { i, r }, c = cc(at, Sp(k));
           if (c < bc) { bc = c; best = k; }
         }
@@ -2251,10 +2587,10 @@ function planPaths(design, cfg) {
     let seq;
     if (prev || n === 1) seq = nn(null);
     else {   // no start point yet: try several first shapes (the extreme ones, or all of them when there are few)
-      const cand = new Set();
-      if (n <= 40) for (let i = 0; i < n; i++) cand.add(i);
+      const cand = new Set(), free = []; for (let i = 0; i < n; i++) if (!pre[i].length) free.push(i);
+      if (free.length <= 40) for (const i of free) cand.add(i);
       else {
-        const by = f => { let b = 0; for (let i = 1; i < n; i++) if (f(U[i].s) < f(U[b].s)) b = i; return b; };
+        const by = f => { let b = free[0]; for (const i of free) if (f(U[i].s) < f(U[b].s)) b = i; return b; };
         cand.add(by(q => q.x)); cand.add(by(q => -q.x)); cand.add(by(q => q.y)); cand.add(by(q => -q.y));
       }
       let bt = Infinity;
@@ -2265,25 +2601,36 @@ function planPaths(design, cfg) {
       let improved = true, rounds = 0;
       while (improved && rounds++ < 60 && Date.now() < deadline) {
         improved = false;
-        const bad = new Int32Array(n + 1); for (let i = 0; i < n; i++) bad[i + 1] = bad[i] + (canFlip(seq[i]) ? 0 : 1);
-        for (let i = 0; i < n && !improved; i++) for (let j = i + 1; j < n; j++) {
-          if (bad[j + 1] - bad[i]) break;   // a shape that cannot be sewn backwards is in the way
-          const A = i > 0 ? Ep(seq[i - 1]) : prev, B = Sp(seq[i]), C = Ep(seq[j]), D = j < n - 1 ? Sp(seq[j + 1]) : null;
-          if (cc(A, C) + cc(B, D) < cc(A, B) + cc(C, D) - 1e-6) {
-            seq = seq.slice(0, i).concat(seq.slice(i, j + 1).reverse().map(k => ({ i: k.i, r: k.r ^ 1 })), seq.slice(j + 1));
-            improved = true; break;
+        const pos = new Int32Array(n); seq.forEach((k, i) => { pos[k.i] = i; });
+        const flip = k => canFlip(k) ? { i: k.i, r: k.r ^ 1 } : k;
+        for (let i = 0; i < n && !improved; i++) {
+          let was = 0, now = 0;   // moves inside the stretch, as it is and turned around
+          for (let j = i + 1; j < n; j++) {
+            if (pre[seq[j].i].some(x => pos[x] >= i)) break;   // turning this stretch around would sew a layer before the one beneath it
+            was += cc(Ep(seq[j - 1]), Sp(seq[j])); now += cc(Ep(flip(seq[j])), Sp(flip(seq[j - 1])));
+            const A = i > 0 ? Ep(seq[i - 1]) : prev, D = j < n - 1 ? Sp(seq[j + 1]) : null;
+            if (cc(A, Sp(flip(seq[j]))) + now + cc(Ep(flip(seq[i])), D) < cc(A, Sp(seq[i])) + was + cc(Ep(seq[j]), D) - 1e-6) {
+              seq = seq.slice(0, i).concat(seq.slice(i, j + 1).reverse().map(flip), seq.slice(j + 1));
+              improved = true; break;
+            }
+          }
+          if (!improved && canFlip(seq[i])) {   // just turn one path around
+            const A = i > 0 ? Ep(seq[i - 1]) : prev, D = i < n - 1 ? Sp(seq[i + 1]) : null, f = flip(seq[i]);
+            if (cc(A, Sp(f)) + cc(Ep(f), D) < cc(A, Sp(seq[i])) + cc(Ep(seq[i]), D) - 1e-6) { seq = seq.slice(); seq[i] = f; improved = true; }
           }
         }
         for (let m = 1; m <= 3 && !improved; m++) for (let i = 0; i + m <= n && !improved; i++) {
-          const seg = seq.slice(i, i + m), flip = seg.every(canFlip);
+          const seg = seq.slice(i, i + m), inside = x => pos[x] >= i && pos[x] < i + m, turn = seg.every(canFlip) && !seg.some(k => pre[k.i].some(inside));
+          let lo = -1, hi = n; for (const k of seg) { for (const x of pre[k.i]) if (!inside(x)) lo = Math.max(lo, pos[x]); for (const x of post[k.i]) if (!inside(x)) hi = Math.min(hi, pos[x]); }
           const Lp = i > 0 ? Ep(seq[i - 1]) : prev, Rp = i + m < n ? Sp(seq[i + m]) : null, sS = Sp(seg[0]), sE = Ep(seg[m - 1]);
           const gain = cc(Lp, sS) + cc(sE, Rp) - cc(Lp, Rp);
-          for (let q = -1; q < n; q++) {
+          for (let q = lo; q < hi; q++) {   // between the last thing it needs and the first thing that needs it
             if (q >= i - 1 && q <= i + m - 1) continue;
             const P = q >= 0 ? Ep(seq[q]) : prev, Nx = q + 1 < n ? Sp(seq[q + 1]) : null, base = cc(P, Nx);
-            const fwd = cc(P, sS) + cc(sE, Nx) - base, bwd = flip ? cc(P, sE) + cc(sS, Nx) - base : Infinity;
+            let inner = 0, innerT = 0; if (turn) for (let x = 1; x < m; x++) { inner += cc(Ep(seg[x - 1]), Sp(seg[x])); innerT += cc(Ep(flip(seg[x])), Sp(flip(seg[x - 1]))); }
+            const fwd = cc(P, sS) + cc(sE, Nx) - base, bwd = turn ? cc(P, sE) + cc(sS, Nx) - base + innerT - inner : Infinity;
             if (Math.min(fwd, bwd) < gain - 1e-6) {
-              const put = bwd < fwd ? seg.slice().reverse().map(k => ({ i: k.i, r: k.r ^ 1 })) : seg;
+              const put = bwd < fwd ? seg.slice().reverse().map(flip) : seg;
               const rest = seq.slice(0, i).concat(seq.slice(i + m)), at = q > i ? q - m + 1 : q + 1;
               seq = rest.slice(0, at).concat(put, rest.slice(at));
               improved = true; break;
@@ -2303,26 +2650,64 @@ function planPaths(design, cfg) {
         for (let q = 1; q < u.st.length - 1; q++) { const c = cc(A, u.st[q]) + cc(u.st[q], D); if (c < bc - 1e-6) { bc = c; bk = q; } }
         if (!bk) return;
         const st = u.st, rot = [Object.assign({}, st[bk], { c: "J" })].concat(st.slice(bk + 1), st.slice(1, bk + 1));
-        u.st = rot; u.s = rot[0]; u.e = rot[rot.length - 1]; moved = true;
+        u.st = rot; u.s = { ...u.s, x: rot[0].x, y: rot[0].y }; u.e = { ...u.e, x: rot[rot.length - 1].x, y: rot[rot.length - 1].y }; moved = true;
       });
       return moved;
     };
     if (n >= 2) { for (let round = 0; round < 3; round++) { improve(); if (!rotate()) break; } improve(); }
     else rotate();
-    const out = [];
+    const out = []; let was = null;
     for (const k of seq) {
       const st = k.r ? reverseRun(U[k.i].st) : U[k.i].st;
-      const last = out.length ? out[out.length - 1] : null;
-      if (last && tm > 0 && Math.hypot(last.x - st[0].x, last.y - st[0].y) <= Math.max(tm, TRY_TRAVEL)) {   // a longer hop stays a travel stitch only if it ends up hidden
+      const last = out.length ? out[out.length - 1] : null, d = last ? Math.hypot(last.x - st[0].x, last.y - st[0].y) : 0;
+      if (last && tm > 0 && U[k.i].route && was && was.i === U[k.i].from && !was.r && !k.r && d > 0) {   // the way through the shape that was found when it was filled
+        for (const p of U[k.i].route) out.push({ x: p.x, y: p.y, c: "S", t: 1 });
+        for (let i = 0; i < st.length; i++) out.push(i ? st[i] : Object.assign({}, st[0], { c: "S", t: 1 }));
+      } else if (last && tm > 0 && d <= Math.max(tm, TRY_TRAVEL)) {   // a longer hop stays a travel stitch only if it ends up hidden
         for (const q of splitLine([last.x, last.y], [st[0].x, st[0].y], FILL_STITCH)) out.push({ x: q[0], y: q[1], c: "S", t: 1 });
         for (let i = 1; i < st.length; i++) out.push(st[i]);
       } else for (const p of st) out.push(p);
+      was = k;
     }
     L.st = out; if (out.length) prev = out[out.length - 1];
   });
   design.forEach(L => { if (L.st.length && L.st[0].c !== "J") L.st[0] = Object.assign({}, L.st[0], { c: "J" }); });
-  jumpUnlessHidden(design, cfg.rowGap);
+  jumpUnlessHidden(design, cfg.rowGap, on && tm > 0);
+  if (cfg.locks !== false) addLocks(design);
   design.jumpsBefore = jb; design.jumpsAfter = countJumps(design);
+}
+
+// ---------- tie-in and tie-off ----------
+// Every run of stitching (between two jumps, or a whole thread) starts and ends with tiny stitches back and forth along
+// its own path, so the thread cannot pull out when it is trimmed. They are marked k:1 and removed first, so planning
+// twice never doubles them. Runs shorter than 1 mm are left alone.
+const LOCK_LEN = 6, LOCK_MIN_RUN = 10;   // 0.6 mm stitches
+function lockPoint(run, from, dir) {   // the point about LOCK_LEN along the path from one end, on the stitched line
+  let at = run[from], left = LOCK_LEN;
+  for (let i = from + dir; i >= 0 && i < run.length; i += dir) {
+    const q = run[i], d = Math.hypot(q.x - at.x, q.y - at.y);
+    if (d >= left) { at = { x: at.x + (q.x - at.x) * left / d, y: at.y + (q.y - at.y) * left / d }; left = 0; break; }
+    left -= d; at = q;
+  }
+  return left === 0 && Math.hypot(at.x - run[from].x, at.y - run[from].y) >= 4 ? { x: at.x, y: at.y } : null;
+}
+function addLocks(design) {
+  for (const L of design) {
+    const st = L.st.filter(p => !p.k), out = [];
+    for (let i = 0; i < st.length;) {
+      if (st[i].c !== "S") while (i + 1 < st.length && st[i + 1].c !== "S") out.push(st[i++]);   // only the last of several jumps starts a run
+      let j = i + 1; while (j < st.length && st[j].c === "S") j++;
+      const run = st.slice(i, j); let len = 0;
+      for (let k = 1; k < run.length; k++) len += Math.hypot(run[k].x - run[k - 1].x, run[k].y - run[k - 1].y);
+      const a = run[0], z = run[run.length - 1], K = q => ({ x: q.x, y: q.y, c: "S", k: 1 });
+      const s = len >= LOCK_MIN_RUN ? lockPoint(run, 0, 1) : null, e = len >= LOCK_MIN_RUN ? lockPoint(run, run.length - 1, -1) : null;
+      out.push(a); if (s) out.push(K(s), K(a), K(s), K(a));
+      for (let k = 1; k < run.length; k++) out.push(run[k]);
+      if (e) out.push(K(e), K(z), K(e));
+      i = j;
+    }
+    L.st = out;
+  }
 }
 
 function designStats(design) {
@@ -2412,7 +2797,13 @@ function pecIndex(rgb) {
   return best;
 }
 
-function writePes(design, label) {
+// opts.trimMm: null/undefined = no trim commands; a number = put a trim command on the first jump of each run of
+// jumps that is at least that many mm long (0 = every jump). A trim is the jump record with flag 0x20 instead of 0x10
+// on both coordinates (edutechwiki PEC notes: trim is a long-form stitch, high nibble 1010). The jump that follows a colour change is not trimmed: the
+// colour change already cuts the thread. The returned array carries .trims, the number written.
+function writePes(design, label, opts) {
+  const trimMm = opts && typeof opts.trimMm === "number" && isFinite(opts.trimMm) && opts.trimMm >= 0 ? opts.trimMm : null;
+  let trims = 0, afterColor = false;
   const s = designStats(design);
   const cx = (s.minX + s.maxX) / 2, cy = (s.minY + s.maxY) / 2;       // design centred on the hoop, like the DST
   const left = Math.round(s.minX - cx), top = Math.round(s.minY - cy);
@@ -2420,10 +2811,11 @@ function writePes(design, label) {
   const b = []; let px = 0, py = 0, jumping = true, colorTwo = true;
   const long = v => [0x80 | ((v >> 8) & 0x0F), v & 0xFF];
   const jumpL = v => [0x90 | ((v >> 8) & 0x0F), v & 0xFF];
+  const trimL = v => [0xA0 | ((v >> 8) & 0x0F), v & 0xFF];
   design.forEach((L, i) => {
     if (i > 0) {
       if (jumping) { b.push(0, 0); jumping = false; }
-      b.push(0xFE, 0xB0, colorTwo ? 2 : 1); colorTwo = !colorTwo;
+      b.push(0xFE, 0xB0, colorTwo ? 2 : 1); colorTwo = !colorTwo; afterColor = true;
     }
     for (const p of L.st) {
       const tx = Math.round(p.x - cx), ty = Math.round(p.y - cy), dx = tx - px, dy = ty - py;
@@ -2432,14 +2824,18 @@ function writePes(design, label) {
       for (let k = 1; k <= steps; k++) {
         const cxk = Math.round(dx * k / steps), cyk = Math.round(dy * k / steps), mx = cxk - ax, my = cyk - ay;
         ax = cxk; ay = cyk;
-        if (p.c === "J") { jumping = true; b.push(...jumpL(mx & 0xFFF), ...jumpL(my & 0xFFF)); }
+        if (p.c === "J") {
+          const trim = k === 1 && trimMm !== null && !jumping && !afterColor && Math.hypot(dx, dy) / 10 >= trimMm;
+          if (trim) { trims++; b.push(...trimL(mx & 0xFFF), ...trimL(my & 0xFFF)); } else b.push(...jumpL(mx & 0xFFF), ...jumpL(my & 0xFFF));
+          jumping = true;
+        }
         else {
           if (jumping) { if (mx !== 0 && my !== 0) b.push(0, 0); jumping = false; }
           if (mx > -64 && mx < 63 && my > -64 && my < 63) b.push(mx & 0x7F, my & 0x7F);
           else b.push(...long(mx & 0xFFF), ...long(my & 0xFFF));
         }
       }
-      px = tx; py = ty;
+      px = tx; py = ty; afterColor = false;
     }
   });
   b.push(0xFF);
@@ -2469,6 +2865,7 @@ function writePes(design, label) {
   for (let i = 0; i < 8; i++) out[i] = "#PES0001".charCodeAt(i);
   new DataView(out.buffer).setUint32(8, 22, true);
   out.set(pec, 22);
+  out.trims = trims;
   return out;
 }
 
@@ -3367,14 +3764,15 @@ stage.addEventListener("drop", e => { e.preventDefault(); stage.classList.remove
 $("save").addEventListener("click", async () => {
   if (!design) return;
   try {
-    const zip = zipFiles([{ name: srcName + ".pes", data: writePes(design, srcName) }, { name: srcName + ".dst", data: writeDst(design, srcName) }]);
+    const tv = $("trimmm").value, pes = writePes(design, srcName, { trimMm: tv === "off" ? null : +tv });
+    const zip = zipFiles([{ name: srcName + ".pes", data: pes }, { name: srcName + ".dst", data: writeDst(design, srcName) }]);
     const blob = new Blob([zip], { type: "application/zip" });
     if (downloads) await downloads.save({ filename: srcName + ".zip", data: blob });
     else {   // outside Claude: a normal browser download (Safari on an iPad puts it in the Files app, Downloads)
       const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = srcName + ".zip"; document.body.append(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(a.href), 60000);
     }
-    setStatus("Saved. Open the zip in the Files app to get the .pes and .dst files.");
+    setStatus("Saved" + (pes.trims ? " with " + pes.trims + " trim command" + (pes.trims === 1 ? "" : "s") + " in the .pes" : "") + ". Open the zip in the Files app to get the .pes and .dst files.");
   } catch (e) {
     if (e && e.code === "declined") setStatus("Save cancelled.");
     else if (e && e.code === "host_unavailable") setStatus("This app cannot save files. Open the page in a browser to save.");
@@ -3393,7 +3791,7 @@ $("save").addEventListener("click", async () => {
 const DEFAULTS = {"settings": {"machine": "se725", "ftype": "custom", "size": "90", "colors": "6", "omode": false, "ostyle": "run", "bwidth": "0", "outline": false, "bcolor": "same", "stitch": "auto", "angle": "45", "density": "5", "layers": "1", "sspace": "30", "rlen": "20", "pullsat": "0", "pullfill": "0", "densadj": "0", "ulsat": "none", "ulfill": "tatami", "knock": false, "pplan": true, "ptravel": "40", "rpass": "single", "pstyle": "real", "blend": "0", "vjumps": true, "hijumps": false, "showtravel": false, "thick": true, "vspeed": "4", "vspm": "700", "vpause": "30"}, "fabric": "#ffffff"};
 const BAKED_LAYOUT = {"sections": ["sec-drawing-and-size", "sec-colors", "sec-outlines-and-borders", "sec-stitch-types-and-density", "objbox", "chkbox", "outbox"], "hiddenSections": [], "rows": {"sec-drawing-and-size": ["r-file", "r-sizeV", "r-machine", "r-ftype"], "sec-colors": ["r-colorsV"], "sec-outlines-and-borders": ["r-ostyle", "r-bcolor", "r-outline", "r-omode"], "sec-stitch-types-and-density": ["r-stitch", "r-angleV", "r-densityV", "r-layers", "r-sspaceV", "r-bwidthV", "r-rlenV", "r-rpass", "r-pplan", "r-patchbox", "r-pullsatV"], "objbox": ["r-objhint", "r-osplit", "r-splithint", "r-objform"], "chkbox": ["r-chkbox-0", "r-c_marks", "r-c_threads", "r-c_hoop", "r-c_hooprow", "r-runcheck", "r-chkout"], "outbox": ["r-sStitches", "r-threads", "r-orderrow", "r-save"], "viewerset": ["r-fabricrow", "r-ztools", "r-blendrow", "r-pstylerow", "r-vjumps", "r-hijumps", "r-showtravel", "r-thickrow", "r-vidctl"]}, "hiddenRows": ["r-machine", "r-ftype", "r-patchbox", "r-c_hoop", "r-c_hooprow"]};
 const BW = (() => {
-  const SET_IDS = ["machine","ftype","size","colors","omode","ostyle","bwidth","outline","bcolor","stitch","angle","density","layers","sspace","rlen","pullsat","pullfill","densadj","ulsat","ulfill","knock","pplan","ptravel","rpass","pstyle","blend","vjumps","hijumps","showtravel","thick","vspeed","vspm","vpause"];
+  const SET_IDS = ["machine","ftype","size","colors","omode","ostyle","bwidth","outline","bcolor","stitch","angle","density","layers","sspace","rlen","pullsat","pullfill","densadj","ulsat","ulfill","knock","pplan","ptravel","rpass","pstyle","blend","vjumps","hijumps","showtravel","thick","vspeed","vspm","vpause","trimmm"];
   const ls = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); return true; } catch (e) { return false; } }, del(k) { try { localStorage.removeItem(k); } catch (e) { /* none */ } } };
   const idb = {
     open() { return new Promise((res, rej) => { try { const r = indexedDB.open("bobbinweave", 1); r.onupgradeneeded = () => r.result.createObjectStore("kv"); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); } catch (e) { rej(e); } }); },
