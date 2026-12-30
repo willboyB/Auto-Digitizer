@@ -505,6 +505,12 @@
           <div class="row">
             <div class="row-head"><label class="label" for="angle">Fill angle</label><span class="val" id="angleV">45&deg;</span></div>
             <input id="angle" type="range" min="0" max="175" step="5" value="45">
+            <label class="label" for="fdir" style="margin-top:10px">Fill direction</label>
+            <select id="fdir">
+              <option value="auto">Chosen for each shape</option>
+              <option value="same">Same angle everywhere</option>
+            </select>
+            <p class="hint">Chosen for each shape: long shapes are filled along their length, and shapes that touch get different directions so the edge between them shows. Everything else uses the angle above.</p>
           </div>
           <div class="row">
             <div class="row-head"><label class="label" for="density">Fill row spacing</label><span class="val" id="densityV">0.4 mm</span></div>
@@ -528,6 +534,7 @@
           <div class="row">
             <div class="row-head"><label class="label" for="rlen">Running stitch length</label><span class="val" id="rlenV">2.0 mm</span></div>
             <input id="rlen" type="range" min="10" max="40" step="5" value="20">
+            <p class="hint">Stitches stretch or shorten a little so one lands on every corner.</p>
           </div>
           <div class="row fabricbox">
             <span class="label">Fabric adjustments</span>
@@ -957,6 +964,102 @@ function dropBlendColors(rgba, labels, centers, w, h, clear) {
   return dropped;
 }
 
+// ---------- smooth edges for enlarged pictures ----------
+// A small picture enlarged to its sewing size keeps the steps of its own pixels, and stitches would follow every one. Each colour
+// is blurred and every pixel goes to the colour that is strongest there, so neighbouring shapes still share one edge.
+// The blur follows the size of a source pixel (in 0.1 mm), so a picture with enough detail is left alone. Parts too thin
+// for the blur keep their pixels.
+const SMOOTH_FROM = 1.3, SMOOTH_MAX = 7;
+function boxBlur(a, b, w, h, r) {   // one pass each way, edges repeated
+  const q = 1 / (2 * r + 1);
+  for (let y = 0; y < h; y++) { const o = y * w; let t = a[o] * r; for (let x = 0; x < r; x++) t += a[o + Math.min(w - 1, x)];
+    for (let x = 0; x < w; x++) { t += a[o + Math.min(w - 1, x + r)]; b[o + x] = t * q; t -= a[o + Math.max(0, x - r)]; } }
+  const t = new Float32Array(w);
+  for (let x = 0; x < w; x++) { let v = b[x] * r; for (let y = 0; y < r; y++) v += b[Math.min(h - 1, y) * w + x]; t[x] = v; }
+  for (let y = 0; y < h; y++) { const add = Math.min(h - 1, y + r) * w, sub = Math.max(0, y - r) * w, o = y * w; for (let x = 0; x < w; x++) { t[x] += b[add + x]; a[o + x] = t[x] * q; t[x] -= b[sub + x]; } }
+}
+function smoothOnce(labels, w, h, count, sigma) {
+  const n = w * h, r = Math.max(1, Math.round((Math.sqrt(4 * sigma * sigma + 1) - 1) / 2)), a = new Float32Array(n), b = new Float32Array(n), best = new Float32Array(n), win = Int32Array.from(labels), keep = new Uint8Array(n);
+  for (let c = 0; c < count; c++) {
+    const m = new Uint8Array(n); let any = false; for (let i = 0; i < n; i++) if (labels[i] === c) { m[i] = 1; any = true; }
+    if (!any) continue;
+    // thin parts: farther from the thick body than its own corners are
+    const body = 1.25 * sigma, d = distMap(m, w, h), core = new Uint8Array(n); for (let i = 0; i < n; i++) if (d[i] > body) core[i] = 1;
+    const q = components(core, w, h); for (const p of q.comps) if (p.area < 12 * sigma * sigma) for (let y = p.minY; y <= p.maxY; y++) for (let x = p.minX; x <= p.maxX; x++) if (q.lab[y * w + x] === p.id) core[y * w + x] = 0;   // a wide spot in a thin line is not a body
+    const near = dilateSquare(core, w, h, Math.ceil(body * 1.5) + 1); for (let i = 0; i < n; i++) if (m[i] && !near[i]) keep[i] = 1;
+    for (let i = 0; i < n; i++) a[i] = m[i]; for (let k = 0; k < 3; k++) boxBlur(a, b, w, h, r);
+    for (let i = 0; i < n; i++) if (a[i] > best[i]) { best[i] = a[i]; win[i] = c; }
+  }
+  for (let i = 0; i < n; i++) if (!keep[i]) labels[i] = win[i];
+}
+// size of a source pixel when the file itself holds an enlarged pixel picture: nearly all colour changes sit on one coarse grid
+function blockSize(labels, w, h) {
+  const cols = [], rows = [];
+  for (let x = 1; x < w; x++) for (let y = 0; y < h; y++) if (labels[y * w + x] !== labels[y * w + x - 1]) { cols.push(x); break; }
+  for (let y = 1; y < h; y++) for (let x = 0; x < w; x++) if (labels[y * w + x] !== labels[(y - 1) * w + x]) { rows.push(y); break; }
+  if (cols.length < 12 || rows.length < 12) return 1;
+  const onGrid = (a, s) => { const c = new Array(s).fill(0); for (const v of a) c[v % s]++; return Math.max(...c) / a.length; };
+  for (let s = 16; s >= 2; s--) if (onGrid(cols, s) >= 0.95 && onGrid(rows, s) >= 0.95) return s;
+  return 1;
+}
+// Blurred and JPEG edges also leave thin rims in a colour the drawing does not have: a mix of the shapes on both sides, given to
+// whatever thread is nearest. dropBlendColors removes a colour that is nothing but such a mix; here every patch is judged alone.
+function dropRims(rgba, labels, centers, w, h, clear, s) {
+  const n = w * h, k = centers.length, dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]), stack = new Int32Array(n);
+  // where colour C sits between P and Q (0 to 1), or -1 when it is not a mix of the two
+  const mix = (C, P, Q) => { const L = dist(P, Q); if (L < 60) return -1; const t = ((C[0] - P[0]) * (Q[0] - P[0]) + (C[1] - P[1]) * (Q[1] - P[1]) + (C[2] - P[2]) * (Q[2] - P[2])) / L / L;
+    return t < 0 || t > 1 || Math.hypot(C[0] - P[0] - t * (Q[0] - P[0]), C[1] - P[1] - t * (Q[1] - P[1]), C[2] - P[2] - t * (Q[2] - P[2])) > 32 ? -1 : t; };
+  // visit every patch: cls tells which colours count as one (-1 = skip)
+  const patches = (cls, fn) => {
+    const seen = new Uint8Array(n);
+    for (let i0 = 0; i0 < n; i0++) {
+      const c = labels[i0], K = cls[c]; if (seen[i0] || K < 0) continue;
+      let top = 0, B = 0, r = 0, g = 0, b = 0; stack[top++] = i0; seen[i0] = 1; const nb = new Array(k + 1).fill(0), px = [];
+      while (top) {
+        const i = stack[--top], x = i % w, y = (i / w) | 0; px.push(i); r += rgba[i * 4]; g += rgba[i * 4 + 1]; b += rgba[i * 4 + 2];
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const X = x + dx, Y = y + dy; if (!dx && !dy || X < 0 || Y < 0 || X >= w || Y >= h) continue; const j = Y * w + X;
+          if (cls[labels[j]] !== K) { if (!dx || !dy) { nb[labels[j]]++; B++; } } else if (!seen[j]) { seen[j] = 1; stack[top++] = j; }
+        }
+      }
+      if (!B) continue;
+      const m = px.length; fn(c, px, 2 * m / B, [r / m, g / m, b / m], B, nb.map((v, j) => [v, j]).filter(v => v[0] && v[1] < k && v[1] !== clear).sort((p, q) => q[0] - p[0]));
+    }
+  };
+  const give = list => { for (const [px, a, e] of list) for (const i of px) { const p = [rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]]; labels[i] = dist(p, centers[a]) <= dist(p, centers[e]) ? a : e; } };
+  // a rim has a different shape on each side. A patch lying almost wholly in one colour and only touching the other at an end is a
+  // thin line fading out: it belongs to that line
+  const lineish = new Set(), settle = (px, B, near, t) => near[1][0] < 0.3 * B && t > 0.3 && lineish.has(near[1][1]) ? [px, near[1][1], near[1][1]] : [px, near[0][1], near[1][1]];
+  const own = Array.from({ length: k + 1 }, (_, c) => c === clear || c >= k ? -1 : c); let total = 0;
+  // 1. colours that only ever appear as thin rims and are a mix of two solid ones: several can lie side by side, so take them together
+  { const all = new Array(k + 1).fill(0), thick = new Array(k + 1).fill(0); patches(own, (c, px, wide) => { all[c] += px.length; if (wide > 2.2 * s + 1) thick[c] += px.length; });
+    for (let c = 0; c < k; c++) if (all[c] && thick[c] < 0.1 * all[c]) lineish.add(c);
+    const solid = own.filter(c => c >= 0 && all[c] && !lineish.has(c)), cls = own.map(c => c >= 0 && all[c] && !solid.includes(c) && solid.some(a => solid.some(e => a < e && mix(centers[c], centers[a], centers[e]) >= 0)) ? k : -1).map((v, c) => v === k ? k : -2 - c);
+    if (cls.includes(k)) { const out = []; patches(cls, (c, px, wide, C, B, near) => { if (wide <= 3.2 * s + 1 && near.length > 1 && near[1][0] >= 0.02 * B) { const t = mix(C, centers[near[0][1]], centers[near[1][1]]); if (t >= 0) out.push(settle(px, B, near, t)); } }); give(out); total += out.length; } }
+  // 2. single patches
+  for (let pass = 0; pass < 4; pass++) {
+    const out = [];
+    patches(own, (c, px, wide, C, B, near) => {
+      const got = px.length; if (wide > 2.2 * s + 1 || !near.length) return;
+      if (near[0][0] >= 0.98 * B) { const off = dist(C, centers[near[0][1]]); if (off < SAME_COLOR || got <= 9 * s * s && off < 60) out.push([px, near[0][1], near[0][1]]); return; }   // a speck of JPEG noise
+      if (near.length < 2 || near[1][0] < 0.02 * B || near[0][0] + near[1][0] < 0.8 * B) return;
+      const t = mix(C, centers[near[0][1]], centers[near[1][1]]); if (t < 0 || wide > 1.6 * s + 1 && got > 9 * s * s && t > 0.15 && t < 0.85) return;   // wide and clearly its own colour: drawn on purpose
+      out.push(settle(px, B, near, t));
+    });
+    give(out); total += out.length; if (!out.length) break;
+  }
+  return total;
+}
+const SMOOTH_K = 1.2;
+function smoothLabels(rgba, labels, centers, w, h, clear, scale) {
+  const s = Math.max(scale || 1, blockSize(labels, w, h)), count = centers.length + 1;
+  if (s < SMOOTH_FROM) return 0;   // sharp enough already: not a pixel changes
+  dropRims(rgba, labels, centers, w, h, clear, Math.min(9, s));
+  const sigma = Math.min(SMOOTH_MAX, s * SMOOTH_K);
+  smoothOnce(labels, w, h, count, Math.min(2, sigma)); if (sigma > 2.2) smoothOnce(labels, w, h, count, sigma);
+  return sigma;
+}
+
 function backgroundLabel(labels, w, h, k) {
   const cnt = new Array(k).fill(0);
   for (let x = 0; x < w; x++) { cnt[labels[x]]++; cnt[labels[(h - 1) * w + x]]++; }
@@ -1090,14 +1193,39 @@ const G_UNDER = 0, G_PATCH = -1,   // patches (their own underlay is -2) go unde
 let COLNO = 0;
 const rank = (st, g) => st.map(p => p.g === undefined ? Object.assign({}, p, { g }) : p);
 
+// Needle points of one fill row. They sit on a grid shared by the whole shape and every row shifts it by the golden ratio,
+// so holes never line up into tracks. Points that would fall close to an end are left out (no tiny stitches).
+const ROW_SHIFT = 0.381966, ROW_END = 9;
+function rowPoints(from, to, yy, ri) {
+  const out = [], dir = to > from ? 1 : -1, len = Math.abs(to - from), off = ((ri * ROW_SHIFT) % 1) * FILL_STITCH;
+  if (len > FILL_STITCH) {
+    const lo = Math.min(from, to) + ROW_END, hi = Math.max(from, to) - ROW_END, xs = [];
+    for (let x = Math.ceil((lo - off) / FILL_STITCH) * FILL_STITCH + off; x <= hi; x += FILL_STITCH) xs.push(x);
+    if (dir < 0) xs.reverse();
+    let prev = from;
+    for (const x of xs.concat(to)) { if (Math.abs(x - prev) > FILL_STITCH + ROW_END) out.push([(x + prev) / 2, yy]); if (x !== to) out.push([x, yy]); prev = x; }
+  }
+  out.push([to, yy]);
+  return out;
+}
+
 let FILL_TRY = 0, FILL_STRIPS = 0;   // which strip a fill starts with (and from which end); how many strips the last fill had
 // ext lengthens each row at both ends (pull compensation); a negative value shortens it (underlay stays inside the shape)
 function fillStitches(lab, w, c, spacing, ext) {
   const out = []; ext = ext || 0;
   // 1. the runs of every row
   const rows = [];
-  for (let yy = c.minY; yy <= c.maxY; yy += spacing) {
-    const y = Math.round(yy), runs = []; let x = c.minX;
+  // the first and last row worth sewing: a turned shape has empty space around it, and a row on the very tip would be a speck
+  let y0 = c.minY, y1 = c.maxY;
+  { const longest = y => { let m = 0, n = 0; for (let x = c.minX; x <= c.maxX; x++) if (lab[y * w + x] === c.id) { if (++n > m) m = n; } else n = 0; return m; };
+    const top = need => { let y = c.minY; while (y <= c.maxY && longest(y) < need) y++; return y; }, end = need => { let y = c.maxY; while (y >= c.minY && longest(y) < need) y--; return y; };
+    const need = top(MIN_RUN + 2) <= c.maxY ? MIN_RUN + 2 : 1; y0 = top(need); y1 = end(need); if (y0 > y1) return out; }
+  if (ext < 0 && y1 - y0 > -4 * ext) { y0 -= ext; y1 += ext; }   // underlay also stays inside at the two ends
+  // rows are spread so the last one lands on the edge too, instead of up to a whole row short of it
+  const tall = y1 - y0; let step = spacing;
+  if (tall <= spacing * 0.6) y0 = y1 = (y0 + y1) / 2; else step = tall / Math.max(1, Math.ceil(tall / spacing - 0.3));
+  for (let yy = y0; yy <= y1 + 1e-6; yy += step) {
+    const y = Math.min(c.maxY, Math.round(yy)), runs = []; let x = c.minX;
     while (x <= c.maxX) {
       if (lab[y * w + x] === c.id) { const a = x; while (x <= c.maxX && lab[y * w + x] === c.id) x++; if (x - 1 - a >= MIN_RUN) runs.push({ a, b: x - 1 }); }
       else x++;
@@ -1165,7 +1293,7 @@ function fillStitches(lab, w, c, spacing, ext) {
       if (Math.abs(b - a) < 2) continue;
       const from = dir > 0 ? a : b, to = dir > 0 ? b : a;
       sewTo(from, yy, y);
-      for (const p of splitLine([from, yy], [to, yy], FILL_STITCH)) out.push({ x: p[0], y: p[1], c: "S" });
+      for (const p of rowPoints(from, to, yy, r.ri)) out.push({ x: p[0], y: p[1], c: "S" });
       cur = [to, yy]; dir = -dir;
     }
   }
@@ -1210,13 +1338,57 @@ function rdp(pts, eps) {
   return pts.filter((_, i) => keep[i]);
 }
 
+// ---------- needle points of a running stitch ----------
+// path: points about a pixel apart. A stitch always ends exactly on a hard corner; between two corners the stitches are stretched
+// or shortened a little so they come out even, and in a tight curve they get shorter so the thread keeps to the line.
+const CORNER_ARM = 6, CORNER_MIN = 0.6, RUN_SAG = 1.2, RUN_MIN = 8;   // 0.6 mm to each side, about 35 degrees, 0.12 mm, 0.8 mm
+function runPoints(path, closed, wide = 0) {   // wide: width of the drawn line, which rounds its centre line off at corners
+  if (closed && path.length > 2 && Math.hypot(path[0][0] - path[path.length - 1][0], path[0][1] - path[path.length - 1][1]) < 0.01) path = path.slice(0, -1);
+  const ARM = CORNER_ARM + Math.round(wide / 2), n = path.length; if (n < 2) return path.slice();
+  const X = path.map(p => p[0]), Y = path.map(p => p[1]), sx = closed ? circSmooth(X) : smooth(X), sy = closed ? circSmooth(Y) : smooth(Y);
+  if (!closed) { sx[0] = X[0]; sy[0] = Y[0]; sx[n - 1] = X[n - 1]; sy[n - 1] = Y[n - 1]; }
+  const at = i => closed ? ((i % n) + n) % n : Math.max(0, Math.min(n - 1, i));
+  const dir = (i, j) => Math.atan2(sy[at(j)] - sy[at(i)], sx[at(j)] - sx[at(i)]);
+  const turn = (i, a) => { if (!closed) a = Math.min(a, i, n - 1 - i); if (a < 3) return 0; let d = dir(i, i + a) - dir(i - a, i); while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; return d; };
+  // a corner turns as much over a short stretch as over a long one; a curve turns twice as much over twice the length
+  const near = new Float64Array(n), sharp = new Float64Array(n);
+  for (let i = 0; i < n; i++) { near[i] = turn(i, ARM); const a = Math.abs(near[i]); if (a >= CORNER_MIN && (a >= 1.1 || Math.abs(turn(i, 2 * ARM)) <= 1.5 * a)) sharp[i] = a; }
+  const corners = [];
+  for (let i = 0; i < n; i++) if (sharp[i]) {
+    let top = true; for (let k = 1; k <= ARM && top; k++) { if (sharp[at(i - k)] >= sharp[i] && at(i - k) !== i) top = false; if (sharp[at(i + k)] > sharp[i]) top = false; }
+    if (top) corners.push(i);
+  }
+  // smoothing and thinning round a corner off: put the point where the two straight sides meet
+  // (the more pointed the corner, the farther its tip lies from where the thinned line turns)
+  const far = (dot, len) => { const half = Math.acos(Math.max(-1, Math.min(1, dot / (len || 1)))) / 2; return 3 + (wide ? Math.min(2.5 * wide, wide / 2 / Math.max(0.2, Math.sin(half))) : 0); };
+  const tip = i => {
+    const near2 = [2 + Math.round(wide / 2), 7 + Math.round(wide)], q = near2.map(k => [sx[at(i - k)], sy[at(i - k)]]), r = near2.map(k => [sx[at(i + k)], sy[at(i + k)]]);
+    const ax = q[0][0] - q[1][0], ay = q[0][1] - q[1][1], bx = r[0][0] - r[1][0], by = r[0][1] - r[1][1], det = ax * by - ay * bx;
+    if (Math.abs(det) > 3) { const t = ((r[1][0] - q[1][0]) * by - (r[1][1] - q[1][1]) * bx) / det, x = q[1][0] + ax * t, y = q[1][1] + ay * t; if (Math.hypot(x - X[i], y - Y[i]) <= far(ax * bx + ay * by, Math.hypot(ax, ay) * Math.hypot(bx, by))) return [x, y]; }
+    return [X[i], Y[i]];
+  };
+  const stops = closed ? (corners.length ? corners.slice() : [0]) : [0].concat(corners.filter(i => i >= 3 && i <= n - 4), n - 1);
+  if (closed) stops.push(stops[0] + n);
+  const isTip = new Set(corners), point = i => isTip.has(at(i)) ? tip(at(i)) : [sx[at(i)], sy[at(i)]], out = [point(stops[0])];
+  for (let k = 1; k < stops.length; k++) {
+    const a = stops[k - 1], b = stops[k], pts = [point(a)]; for (let i = a + 1; i < b; i++) if ((!isTip.has(at(a)) || i - a > 2) && (!isTip.has(at(b)) || b - i > 2)) pts.push([sx[at(i)], sy[at(i)]].concat(i)); pts.push(point(b));
+    // how many stitches: each spot asks for its own length
+    const need = [0], arc = [0];
+    for (let j = 1; j < pts.length; j++) {
+      const d = Math.hypot(pts[j][0] - pts[j - 1][0], pts[j][1] - pts[j - 1][1]), i = pts[j][2]; let len = RUN_STITCH;
+      if (i !== undefined && i - a > ARM && b - i > ARM) { const bend = Math.abs(turn(i, ARM)) / ARM; if (bend > 0.01) len = Math.min(len, Math.max(RUN_MIN, Math.sqrt(8 * RUN_SAG / bend))); }
+      arc.push(arc[j - 1] + d); need.push(need[j - 1] + d / Math.min(len, RUN_STITCH));
+    }
+    const total = need[need.length - 1]; let m = Math.max(1, Math.round(total)); if (total / m > 1.25) m++;
+    if (closed && stops.length === 2) m = Math.max(3, m);
+    const t = []; for (let j = 1; j <= m; j++) t.push(total * j / m);
+    const px = interp(t, need, pts.map(p => p[0])), py = interp(t, need, pts.map(p => p[1])); for (let j = 0; j < m; j++) out.push([px[j], py[j]]);
+  }
+  return out;
+}
 function outlineFromRaw(raw, ox, oy) {
   if (raw.length < 10) return [];
-  const pts = rdp(raw, 1.0).map(p => [p[0] + ox, p[1] + oy]); pts.push(pts[0]);
-  const out = [{ x: pts[0][0], y: pts[0][1], c: "J" }];
-  for (let i = 1; i < pts.length; i++)
-    for (const p of splitLine(pts[i - 1], pts[i], RUN_STITCH)) out.push({ x: p[0], y: p[1], c: "S" });
-  return out;
+  return runPoints(raw, true).map((p, i) => ({ x: p[0] + ox, y: p[1] + oy, c: i ? "S" : "J" }));
 }
 function outlineStitches(lab, w, h, c) { return outlineFromRaw(traceOuter(lab, w, h, c), 0, 0); }
 
@@ -1626,6 +1798,9 @@ function satinLineStitches(lab, w, c, fixedWidth) {
 // The centre line is split into straight-through strokes: at a junction the two best aligned branches are one column and
 // the others butt against it; a sharp corner ends one column and starts the next. Ends run out to the edge of the shape
 // and the width is measured to the edge on both sides. Returns null when the columns would not match the drawn shape.
+// Satin follows lines up to 5 mm wide. A line is wider where it meets another or turns a corner, so its typical width decides;
+// the widest spot may only be so much more than that.
+const STROKE_WIDE = 53, STROKE_KNOT = 1.9, STROKE_SPOT = 95, STROKE_LONG = 10, STROKE_EVEN = 1.35;   // and it has to be ten times as long as wide, and about as wide everywhere
 const STROKE_MAX = 36, STROKE_COVER = 0.95, STROKE_SPILL = 0.04, STROKE_OVER = 1.3;   // up to 3.6 mm at the widest point; share of the shape covered, share allowed outside, thread laid compared with the area
 function strokePieces(sk, dist, cw, ch) {
   const nbs = i => { const r = []; for (const d of [1, -1, cw, -cw, cw + 1, cw - 1, -cw + 1, -cw - 1]) if (sk[i + d]) r.push(i + d); return r; };
@@ -1705,10 +1880,12 @@ function strokeSatin(lab, w, c, outline, fixed) {
   const x0 = c.minX - 2, y0 = c.minY - 2, cw = c.maxX - c.minX + 5, ch = c.maxY - c.minY + 5, crop = new Uint8Array(cw * ch);
   for (let y = c.minY; y <= c.maxY; y++) for (let x = c.minX; x <= c.maxX; x++) if (lab[y * w + x] === c.id) crop[(y - y0) * cw + x - x0] = 1;
   const dist = distMap(crop, cw, ch); let mxd = 0; for (let i = 0; i < dist.length; i++) if (dist[i] > mxd) mxd = dist[i];
-  const maxW = outline ? OUTLINE_MAX : STROKE_MAX;
-  if (2 * mxd > maxW) return null;
+  if (2 * mxd > STROKE_SPOT) return null;
+  const maxW = SATIN_MAX;
   const inside = (x, y) => { const X = Math.round(x), Y = Math.round(y); return X >= 0 && Y >= 0 && X < cw && Y < ch && crop[Y * cw + X] === 1; };
-  const sk = skeletonize(crop, cw, ch), { strokes, nodes } = strokePieces(sk, dist, cw, ch), pieces = [];
+  const sk = skeletonize(crop, cw, ch);
+  if (2 * mxd > (outline ? OUTLINE_MAX : STROKE_MAX)) { const v = []; for (let i = 0; i < sk.length; i++) if (sk[i]) v.push(dist[i]); v.sort((a, b) => a - b); const typical = v.length ? 2 * v[v.length >> 1] : 0; if (typical > STROKE_WIDE || 2 * mxd > STROKE_KNOT * typical || c.area < STROKE_LONG * typical * typical || v[Math.floor(v.length * 0.75)] > STROKE_EVEN * v[v.length >> 2]) return null; }   // a wide shape that is short, or wide here and thin there, is a panel and not a line
+  const { strokes, nodes } = strokePieces(sk, dist, cw, ch), pieces = [];
   const med = a => { const s = a.slice().sort((p, q) => p - q); return s.length ? s[s.length >> 1] : 0; };
   const resample = (P, step) => { const arc = [0]; for (let i = 1; i < P.length; i++) arc.push(arc[i - 1] + Math.hypot(P[i].x - P[i - 1].x, P[i].y - P[i - 1].y)); const L = arc[arc.length - 1], n = Math.max(2, Math.round(L / step) + 1), t = Array.from({ length: n }, (_, i) => L * i / (n - 1)), X = interp(t, arc, P.map(p => p.x)), Y = interp(t, arc, P.map(p => p.y)); return t.map((_, i) => ({ x: X[i], y: Y[i] })); };
   for (const s of strokes) {
@@ -1808,22 +1985,41 @@ function strokeSatin(lab, w, c, outline, fixed) {
 }
 
 // running stitch along the centre line of a drawn stroke
+// The centre line of a pointed corner grows a short stub into the tip, which would be sewn as a detour out and back. Take such a
+// stub off: the corner itself reaches into the tip (see runPoints).
+function dropTipStubs(sk, w, h, maxLen) {
+  const N8 = [-w, -1, 1, w, -w - 1, -w + 1, w - 1, w + 1], nb = (i, no) => N8.map(d => i + d).filter(j => sk[j] && !no.has(j));
+  const touch = (a, b) => Math.abs(a % w - b % w) <= 1 && Math.abs(((a / w) | 0) - ((b / w) | 0)) <= 1;
+  // neighbours that touch each other are one way on (the steps of a slanted line), not a junction; the straight neighbour comes first
+  const ways = (i, no) => { const g = []; for (const j of nb(i, no)) { const hit = g.filter(q => q.some(k => touch(k, j))); if (!hit.length) g.push([j]); else { hit[0].push(j); for (const q of hit.slice(1)) { hit[0].push(...q); g.splice(g.indexOf(q), 1); } } } return g; };
+  const ends = []; for (let i = w + 1; i < sk.length - w - 1; i++) if (sk[i] && ways(i, new Set()).length === 1) ends.push(i);
+  for (const e of ends) {
+    if (!sk[e]) continue;
+    const seen = new Set([e]), path = [e]; let cur = e, base = -1;
+    while (path.length <= maxLen) { const nx = ways(cur, seen); if (!nx.length) break; if (nx.length > 1) { base = cur; break; } cur = nx[0][0]; seen.add(cur); path.push(cur); }
+    if (base < 0 || path.length < 2) continue;
+    // the two sides that leave from here: together they must point away from the stub
+    const G = ways(base, seen), arms = [];
+    for (const q of G) { const mine = new Set(seen); G.forEach(o => { if (o !== q) o.forEach(j => mine.add(j)); }); let at = q[0], k = 0; mine.add(at); while (k++ < 8) { const nx = ways(at, mine); if (!nx.length) break; at = nx[0][0]; mine.add(at); } if (k > 5) arms.push(at); }
+    const v = j => { const dx = j % w - base % w, dy = ((j / w) | 0) - ((base / w) | 0), l = Math.hypot(dx, dy) || 1; return [dx / l, dy / l]; };
+    if (arms.length !== 2) continue;
+    const a = v(arms[0]), b = v(arms[1]), t = v(e), mx = a[0] + b[0], my = a[1] + b[1], ml = Math.hypot(mx, my);
+    if (a[0] * b[0] + a[1] * b[1] < -0.2 || ml < 0.5 || (t[0] * mx + t[1] * my) / ml > -0.8) continue;
+    for (const j of path) if (j !== base) sk[j] = 0;
+  }
+}
 function centerRunStitches(lab, w, c) {
   const x0 = c.minX - 2, y0 = c.minY - 2, cw = c.maxX - c.minX + 5, ch = c.maxY - c.minY + 5;
   const crop = new Uint8Array(cw * ch);
   for (let y = c.minY; y <= c.maxY; y++) for (let x = c.minX; x <= c.maxX; x++) if (lab[y * w + x] === c.id) crop[(y - y0) * cw + x - x0] = 1;
   const columns = [];
-  const skel = skeletonize(crop, cw, ch);
+  const skel = skeletonize(crop, cw, ch), wide = Math.min(12, thickness(crop, cw, ch)); dropTipStubs(skel, cw, ch, Math.max(8, 2 * wide));
   for (const path of tracePaths(skel, cw, ch)) {
     if (path.length < 4) continue;
-    const px = smooth(path.map(i => i % cw)), py = smooth(path.map(i => (i / cw) | 0)), arc = [0];
-    for (let i = 1; i < px.length; i++) arc.push(arc[i - 1] + Math.hypot(px[i] - px[i - 1], py[i] - py[i - 1]));
-    const total = arc[arc.length - 1];
+    const pts = path.map(i => [i % cw, (i / cw) | 0]); let total = 0;
+    for (let i = 1; i < pts.length; i++) total += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
     if (total < 6) continue;
-    const t = []; for (let v = 0; v <= total + 1e-9; v += RUN_STITCH) t.push(v);
-    if (total - t[t.length - 1] > 2) t.push(total);
-    const xr = interp(t, arc, px), yr = interp(t, arc, py);
-    columns.push(t.map((_, i) => [xr[i] + x0, yr[i] + y0]));
+    columns.push(runPoints(pts, path.length > 6 && path[0] === path[path.length - 1], wide).map(p => [p[0] + x0, p[1] + y0]));
   }
   return columns.length ? joinColumns(columns, { sk: skel, cw, ch, x0, y0 }) : null;
 }
@@ -1951,7 +2147,7 @@ function stitchesForComponent(lab, w, h, c, kind, angle, outline, spacing, outli
     // a zigzag down the middle only suits a narrow stripe of colour; wider bent areas fan out at the corners, so fill them
     if (kind === "satin-line" && !isOutline) { const { m, bw, bh } = cropMask(lab, w, c); if (thickness(m, bw, bh) > BAND_MAX && !(strokes = strokeSatin(lab, w, c))) kind = "fill"; }
     // a compact letter (a, e, B, 8) fills its box like a solid shape but is still made of strokes
-    else if (kind === "fill" && !isOutline) { const { m, bw, bh } = cropMask(lab, w, c), t = thickness(m, bw, bh); if (t >= OUTLINE_MIN_SATIN && t <= STROKE_MAX && c.area >= 4.5 * t * t && (strokes = strokeSatin(lab, w, c))) kind = "satin-line"; }
+    else if (kind === "fill" && !isOutline) { const { m, bw, bh } = cropMask(lab, w, c), t = thickness(m, bw, bh); if (t >= OUTLINE_MIN_SATIN && t <= STROKE_SPOT && c.area >= 4.5 * t * t && (strokes = strokeSatin(lab, w, c))) kind = "satin-line"; }
   }
   if (isOutline && !isStroke && (kind === "run" || kind === "satin-line") && isBlob(lab, w, c) && !(kind === "satin-line" && hasHole(lab, w, c) && (strokes = strokeSatin(lab, w, c, true, borderWidth)))) kind = "fill";   // (a small thick ring is still a line)
   // a ring or border set to plain satin would zigzag across its hole: follow the band instead
@@ -2122,7 +2318,9 @@ function segmentObjects(labels, w, h, bg, ncolors, outlineMode, centers, clear =
     // drawn outlines are line work in a dark ink; light or bright thin shapes (a collar, a nose) are fills
     // only the darkest thread is line ink: a deep red or navy beside black is a fill, not an outline to chop up
     const dark = isDarkInk(centers && centers[idx]) && (!centers || lum(centers[idx]) <= darkest + 12);
-    if (masks.size >= 2 && dark && (sw.widest <= OUTLINE_MAX || sw.width <= 30) && t >= OUTLINE_TOUCH) { lineIds.add(idx); if (outlineMode === "auto") outlineIds.add(idx); }
+    const slim = sw.widest <= OUTLINE_MAX || sw.width <= 30, wide = sw.width <= STROKE_WIDE && sw.widest <= STROKE_KNOT * sw.width;
+    // a wide line is not made an outline when outlines are running stitches: one row of stitches would leave it bare
+    if (masks.size >= 2 && dark && (slim || wide) && t >= OUTLINE_TOUCH) { lineIds.add(idx); if (outlineMode === "auto" && (slim || !runLines)) outlineIds.add(idx); }
   }
 
   // solid dark areas inside line work (boots, pupils, hair masses) are fills, not lines: split them off
@@ -2319,6 +2517,40 @@ function solidPixels(rgba, labels, centers, clear) {
   return solid;
 }
 
+// ---------- direction of the fill rows ----------
+// A clearly long shape is filled along its length; any other shape uses the angle from the settings. When a shape directly
+// touches a neighbour whose rows run (almost) the same way, it is turned so the edge between them stays visible.
+const DIR_LONG = 1.6, DIR_APART = 25, DIR_TOUCH = 20;
+const angApart = (a, b) => { const d = Math.abs(a - b) % 180; return Math.min(d, 180 - d); };
+function longAxis(lab, w, c) {
+  let n = 0, sx = 0, sy = 0, xx = 0, xy = 0, yy = 0;
+  for (let y = c.minY; y <= c.maxY; y++) for (let x = c.minX; x <= c.maxX; x++) if (lab[y * w + x] === c.id) { const X = x - c.minX, Y = y - c.minY; n++; sx += X; sy += Y; xx += X * X; xy += X * Y; yy += Y * Y; }
+  if (!n) return null;
+  const a = xx / n - sx * sx / n / n, b = xy / n - sx * sy / n / n, d = yy / n - sy * sy / n / n, r = Math.hypot(a - d, 2 * b), big = (a + d + r) / 2, small = Math.max(1e-6, (a + d - r) / 2);
+  let deg = Math.round(0.5 * Math.atan2(2 * b, a - d) * 180 / Math.PI); deg = ((deg % 180) + 180) % 180;
+  return { deg, ratio: Math.sqrt(big / small) };
+}
+// a few degrees off level, upright or the usual angle looks like a mistake: snap to it
+const tidyAngle = (d, base) => { for (const t of [0, 90, base]) if (angApart(d, t) <= (t === base ? 12 : 10)) return t; return d; };
+// which shapes already placed touch this one (within 0.3 mm), and along how many edge pixels
+function touching(lab, w, h, c, pick) {
+  const hit = new Map();
+  for (let y = c.minY; y <= c.maxY; y++) for (let x = c.minX; x <= c.maxX; x++) if (lab[y * w + x] === c.id) for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= w || Y >= h || lab[Y * w + X] === c.id) continue;
+    for (let k = 1; k <= 3; k++) { const u = x + dx * k, v = y + dy * k; if (u < 0 || v < 0 || u >= w || v >= h) break; const id = pick[v * w + u]; if (id >= 0) { hit.set(id, (hit.get(id) || 0) + 1); break; } }
+  }
+  return hit;
+}
+function shapeAngle(lab, w, h, c, base, pick, objects) {
+  const ax = longAxis(lab, w, c), long = !!ax && ax.ratio >= DIR_LONG, want = long ? tidyAngle(ax.deg, base) : base, near = [];
+  for (const [id, n] of touching(lab, w, h, c, pick)) { const o = objects[id]; if (n >= DIR_TOUCH && o && o.auto != null && (o.kind === "fill" || o.kind === "cross")) near.push(o.auto); }
+  const room = a => near.reduce((m, b) => Math.min(m, angApart(a, b)), 90);
+  if (room(want) >= DIR_APART) return want;
+  let best = want, br = room(want);
+  for (const d of long ? [30, -30, 45, -45] : [90, 45, -45]) { const a = (want + d + 360) % 180, r = room(a); if (r >= DIR_APART) return a; if (r > br) { br = r; best = a; } }
+  return best;
+}
+
 // rgba is already scaled so that 1 pixel = 0.1 mm
 function buildDesign(rgba, w, h, opt) {
   const dens = 1 + (opt.densityPct || 0) / 100;                 // denser = rows and satin closer together
@@ -2328,6 +2560,7 @@ function buildDesign(rgba, w, h, opt) {
   const { labels, centers, clear } = quantizeAlpha(rgba, w, h, k);
   mergeCloseColors(labels, centers, clear);
   dropBlendColors(rgba, labels, centers, w, h, clear);
+  if (opt.smoothEdges !== false) smoothLabels(rgba, labels, centers, w, h, clear, opt.srcScale);
   const bg = clear >= 0 ? clear : backgroundLabel(labels, w, h, centers.length);
   const { objs, tuck, grow } = segmentObjects(labels, w, h, bg, centers.length, opt.outlineMode || "auto", centers, clear, solidPixels(rgba, labels, centers, clear), opt.outlineStyle !== "satin");
   const design = [], objects = [], pick = new Int32Array(w * h).fill(-1), edits = opt.objectEdits || [];
@@ -2350,12 +2583,14 @@ function buildDesign(rgba, w, h, opt) {
       objects.push(obj); G.mine.push(obj);
       for (let y = c.minY; y <= c.maxY; y++) for (let x = c.minX; x <= c.maxX; x++) if (lab[y * w + x] === c.id) pick[y * w + x] = id;
       let kind = detail ? "auto" : layerKind, angle = opt.angle || 0, border = !detail && !!opt.outline && !(L.tucked && objs.some(q => q.outline)), style = opt.outlineStyle || "run";
+      if (opt.fillDir === "auto" && !line && !L.line) obj.auto = angle = shapeAngle(lab, w, h, c, angle, pick, objects);   // before any angle set by hand, so changing one shape does not turn its neighbours
       if (ed) {
         if (line && ed.border && ed.border !== "none" && !ed.type && !(opt.overrides && opt.overrides[kcount + 1])) kind = ed.border === "satin" ? "satin-line" : "run";
         if (ed.type) kind = ed.type;
         if (ed.angle != null) angle = ed.angle;
         if (ed.border === "none") border = false; else if (ed.border) { border = true; style = ed.border; }
       }
+      obj.angle = angle;
       const chosen = (ed && (ed.type || ed.border)) || (opt.overrides && opt.overrides[kcount + 1]);
       const thin = !chosen && !line && kind === "fill" && !opt.borderWidth ? thinKind(lab, w, c) && (g => g ? thinKind(g.lab, w, g.c) : thinKind(lab, w, c))(L.line ? null : grownShape(lab, w, h, c, grow, TUCK_MAX)) : null;   // a narrow ring with a line on top of it is not a line itself
       if (thin) { kind = thin === "satin-stroke" ? "satin-line" : thin === "satin-line" && style !== "satin" ? "run" : thin; border = false; }   // over 1.5 mm a single line would leave the stroke bare
@@ -2731,13 +2966,14 @@ function planPaths(design, cfg) {
 // twice never doubles them. Runs shorter than 1 mm are left alone.
 const LOCK_LEN = 6, LOCK_MIN_RUN = 10;   // 0.6 mm stitches
 function lockPoint(run, from, dir) {   // the point about LOCK_LEN along the path from one end, on the stitched line
-  let at = run[from], left = LOCK_LEN;
+  let at = run[from], left = LOCK_LEN, far = null, fd = 3;   // far: where the path folds back on itself, its farthest corner will do
   for (let i = from + dir; i >= 0 && i < run.length; i += dir) {
     const q = run[i], d = Math.hypot(q.x - at.x, q.y - at.y);
     if (d >= left) { at = { x: at.x + (q.x - at.x) * left / d, y: at.y + (q.y - at.y) * left / d }; left = 0; break; }
     left -= d; at = q;
+    const z = Math.hypot(q.x - run[from].x, q.y - run[from].y); if (z >= fd) { fd = z; far = q; }
   }
-  return left === 0 && Math.hypot(at.x - run[from].x, at.y - run[from].y) >= 4 ? { x: at.x, y: at.y } : null;
+  return left === 0 && Math.hypot(at.x - run[from].x, at.y - run[from].y) >= 4 ? { x: at.x, y: at.y } : far && { x: far.x, y: far.y };
 }
 function addLocks(design) {
   for (const L of design) {
@@ -3040,8 +3276,8 @@ function convert() {
   const px = g.getImageData(0, 0, w, h).data;
   clearCheck();
   try {
-    const opts = { colors, spacing, outline, stitch, angle, overrides, order: threadOrder, outlineStyle, borderWidth, fillLayers, satinSpacing, runLength, runPasses, pullSatin: +$("pullsat").value, pullFill: +$("pullfill").value, densityPct: +$("densadj").value, ulSatin: $("ulsat").value, ulFill: $("ulfill").value, knockdown: $("knock").checked, borderColor: $("bcolor").value, pathPlan: $("pplan").checked, travelMax: +$("ptravel").value, outlineMode, splits, objectEdits  };
-    design = patchKind ? buildTestPatch(opts, patchKind) : buildDesign(px, w, h, opts);
+    const opts = { colors, spacing, outline, stitch, angle, overrides, order: threadOrder, outlineStyle, borderWidth, fillLayers, satinSpacing, runLength, runPasses, pullSatin: +$("pullsat").value, pullFill: +$("pullfill").value, densityPct: +$("densadj").value, ulSatin: $("ulsat").value, ulFill: $("ulfill").value, knockdown: $("knock").checked, borderColor: $("bcolor").value, pathPlan: $("pplan").checked, travelMax: +$("ptravel").value, outlineMode, splits, objectEdits, fillDir: $("fdir").value, srcScale: w / src.width };
+    design = patchKind ? buildTestPatch(Object.assign({}, opts, { fillDir: "same", srcScale: 1 }), patchKind) : buildDesign(px, w, h, opts);
     if (patchKind) { design.patchSrc = patchCanvas(design); }
   } catch (e) { design = null; setStatus("Something went wrong converting this image."); }
   patchUi();
@@ -3343,8 +3579,8 @@ function updatePanel() {
   $("olater").value = String((ed && ed.later) || 0);
   $("obcolor").value = (ed && ed.bcolor) || "";
   { const rc = ed && ed.rlen != null, rl = rc ? ed.rlen : +$("rlen").value; $("orlen").value = rl; $("orlenV").textContent = (rc ? "" : "default ") + (rl / 10).toFixed(1) + " mm"; }
-  const custom = ed && ed.angle != null, ang = custom ? ed.angle : +$("angle").value;
-  $("oangle").value = ang; $("oangleV").textContent = (custom ? "" : "default ") + ang + "\u00b0";
+  const custom = ed && ed.angle != null, ang = o.angle != null ? o.angle : +$("angle").value;
+  $("oangle").value = ang; $("oangleV").textContent = (custom ? "" : $("fdir").value === "auto" ? "automatic " : "default ") + ang + "\u00b0";
 }
 
 function editSelected(patch) {
@@ -3734,6 +3970,7 @@ function applyFabric(id) {
   const us = $("ulsat"); for (const [id, n] of Object.entries(UNDERLAY_SATIN)) us.add(new Option(n, id));
 }
 $("ftype").addEventListener("change", () => { if ($("ftype").value === "custom") { $("fabricHint").textContent = "Your own mix. Adjust the settings in step 4."; return; } applyFabric($("ftype").value); schedule(); });
+$("fdir").addEventListener("change", () => schedule());
 ["ulsat", "ulfill", "knock"].forEach(id => $(id).addEventListener("change", () => { $("ftype").value = "custom"; $("fabricHint").textContent = "Your own mix. Adjust the settings in step 4."; schedule(); }));
 ["pullsat", "pullfill", "densadj"].forEach(id => $(id).addEventListener("input", () => { $("fabricHint").textContent = "Your own mix. Adjust the settings in step 4."; }));
 $("machine").addEventListener("change", () => applyMachine(false));
@@ -3836,10 +4073,10 @@ $("save").addEventListener("click", async () => {
 
 // ===== defaults, layout and project saving =====
 // the defaults chosen for this page
-const DEFAULTS = {"settings": {"machine": "se725", "ftype": "custom", "size": "90", "colors": "6", "omode": false, "ostyle": "run", "bwidth": "0", "outline": false, "bcolor": "same", "stitch": "auto", "angle": "45", "density": "5", "layers": "1", "sspace": "30", "rlen": "20", "pullsat": "0", "pullfill": "0", "densadj": "0", "ulsat": "none", "ulfill": "tatami", "knock": false, "pplan": true, "ptravel": "40", "rpass": "single", "pstyle": "real", "blend": "0", "vjumps": true, "hijumps": false, "showtravel": false, "thick": true, "vspeed": "4", "vspm": "700", "vpause": "30"}, "fabric": "#ffffff"};
+const DEFAULTS = {"settings": {"machine": "se725", "ftype": "custom", "size": "90", "colors": "6", "omode": false, "ostyle": "run", "bwidth": "0", "outline": false, "bcolor": "same", "stitch": "auto", "angle": "45", "fdir": "auto", "density": "5", "layers": "1", "sspace": "30", "rlen": "20", "pullsat": "0", "pullfill": "0", "densadj": "0", "ulsat": "none", "ulfill": "tatami", "knock": false, "pplan": true, "ptravel": "40", "rpass": "single", "pstyle": "real", "blend": "0", "vjumps": true, "hijumps": false, "showtravel": false, "thick": true, "vspeed": "4", "vspm": "700", "vpause": "30"}, "fabric": "#ffffff"};
 const BAKED_LAYOUT = {"sections": ["sec-drawing-and-size", "sec-colors", "sec-outlines-and-borders", "sec-stitch-types-and-density", "objbox", "chkbox", "outbox"], "hiddenSections": [], "rows": {"sec-drawing-and-size": ["r-file", "r-sizeV", "r-machine", "r-ftype"], "sec-colors": ["r-colorsV"], "sec-outlines-and-borders": ["r-ostyle", "r-bcolor", "r-outline", "r-omode"], "sec-stitch-types-and-density": ["r-stitch", "r-angleV", "r-densityV", "r-layers", "r-sspaceV", "r-bwidthV", "r-rlenV", "r-rpass", "r-pplan", "r-patchbox", "r-pullsatV"], "objbox": ["r-objhint", "r-osplit", "r-splithint", "r-objform"], "chkbox": ["r-chkbox-0", "r-c_marks", "r-c_threads", "r-c_hoop", "r-c_hooprow", "r-runcheck", "r-chkout"], "outbox": ["r-sStitches", "r-threads", "r-orderrow", "r-save"], "viewerset": ["r-fabricrow", "r-ztools", "r-blendrow", "r-pstylerow", "r-vjumps", "r-hijumps", "r-showtravel", "r-thickrow", "r-vidctl"]}, "hiddenRows": ["r-machine", "r-ftype", "r-patchbox", "r-c_hoop", "r-c_hooprow"]};
 const BW = (() => {
-  const SET_IDS = ["machine","ftype","size","colors","omode","ostyle","bwidth","outline","bcolor","stitch","angle","density","layers","sspace","rlen","pullsat","pullfill","densadj","ulsat","ulfill","knock","pplan","ptravel","rpass","pstyle","blend","vjumps","hijumps","showtravel","thick","vspeed","vspm","vpause","trimmm"];
+  const SET_IDS = ["machine","ftype","size","colors","omode","ostyle","bwidth","outline","bcolor","stitch","angle","fdir","density","layers","sspace","rlen","pullsat","pullfill","densadj","ulsat","ulfill","knock","pplan","ptravel","rpass","pstyle","blend","vjumps","hijumps","showtravel","thick","vspeed","vspm","vpause","trimmm"];
   const ls = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); return true; } catch (e) { return false; } }, del(k) { try { localStorage.removeItem(k); } catch (e) { /* none */ } } };
   const idb = {
     open() { return new Promise((res, rej) => { try { const r = indexedDB.open("bobbinweave", 1); r.onupgradeneeded = () => r.result.createObjectStore("kv"); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); } catch (e) { rej(e); } }); },
@@ -3921,7 +4158,8 @@ const BW = (() => {
       const p = JSON.parse(await f.text());
       if (!p || p.app !== "BobbinWeave" || typeof p.v !== "number") throw new Error("not ours");
       if (p.v > 1) { msg("That file was made by a newer version of BobbinWeave. Update the page first."); return; }
-      if (p.kind === "project") { await applyProject(p, p.image); msg("Opened the project " + (p.name || "") + "."); }
+      if (p.kind === "project") { if (p.settings && !("fdir" in p.settings)) p.settings.fdir = "same";   // made before directions were automatic: keep it as it was
+        await applyProject(p, p.image); msg("Opened the project " + (p.name || "") + "."); }
       else throw new Error("kind");
     } catch (err) { msg("That file could not be opened. Pick a .json file saved from BobbinWeave."); }
   });
