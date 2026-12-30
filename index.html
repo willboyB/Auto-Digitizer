@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="description" content="Turn a flat-colour drawing (PNG or JPG) into machine embroidery stitches. Saves .pes and .dst files for Brother machines such as the SE725.">
+<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="192x192" href="favicon.png">
+<meta name="apple-mobile-web-app-title" content="BobbinWeave">
 <style>*,*::before,*::after{box-sizing:border-box}html,body{margin:0}</style>
 </head>
 <body>
@@ -4073,7 +4076,7 @@ $("save").addEventListener("click", async () => {
 
 // ===== defaults, layout and project saving =====
 // the defaults chosen for this page
-const DEFAULTS = {"settings": {"machine": "se725", "ftype": "custom", "size": "90", "colors": "6", "omode": false, "ostyle": "run", "bwidth": "0", "outline": false, "bcolor": "same", "stitch": "auto", "angle": "45", "fdir": "auto", "density": "5", "layers": "1", "sspace": "30", "rlen": "20", "pullsat": "0", "pullfill": "0", "densadj": "0", "ulsat": "none", "ulfill": "tatami", "knock": false, "pplan": true, "ptravel": "40", "rpass": "single", "pstyle": "real", "blend": "0", "vjumps": true, "hijumps": false, "showtravel": false, "thick": true, "vspeed": "4", "vspm": "700", "vpause": "30"}, "fabric": "#ffffff"};
+const DEFAULTS = {"settings": {"machine": "se725", "ftype": "custom", "size": "90", "colors": "6", "omode": false, "ostyle": "run", "bwidth": "0", "outline": false, "bcolor": "same", "stitch": "auto", "angle": "45", "fdir": "auto", "density": "5", "layers": "1", "sspace": "30", "rlen": "20", "pullsat": "0", "pullfill": "0", "densadj": "0", "ulsat": "auto", "ulfill": "tatami", "knock": false, "pplan": true, "ptravel": "40", "rpass": "single", "pstyle": "real", "blend": "0", "vjumps": true, "hijumps": false, "showtravel": false, "thick": true, "vspeed": "4", "vspm": "700", "vpause": "30"}, "fabric": "#ffffff"};
 const BAKED_LAYOUT = {"sections": ["sec-drawing-and-size", "sec-colors", "sec-outlines-and-borders", "sec-stitch-types-and-density", "objbox", "chkbox", "outbox"], "hiddenSections": [], "rows": {"sec-drawing-and-size": ["r-file", "r-sizeV", "r-machine", "r-ftype"], "sec-colors": ["r-colorsV"], "sec-outlines-and-borders": ["r-ostyle", "r-bcolor", "r-outline", "r-omode"], "sec-stitch-types-and-density": ["r-stitch", "r-angleV", "r-densityV", "r-layers", "r-sspaceV", "r-bwidthV", "r-rlenV", "r-rpass", "r-pplan", "r-patchbox", "r-pullsatV"], "objbox": ["r-objhint", "r-osplit", "r-splithint", "r-objform"], "chkbox": ["r-chkbox-0", "r-c_marks", "r-c_threads", "r-c_hoop", "r-c_hooprow", "r-runcheck", "r-chkout"], "outbox": ["r-sStitches", "r-threads", "r-orderrow", "r-save"], "viewerset": ["r-fabricrow", "r-ztools", "r-blendrow", "r-pstylerow", "r-vjumps", "r-hijumps", "r-showtravel", "r-thickrow", "r-vidctl"]}, "hiddenRows": ["r-machine", "r-ftype", "r-patchbox", "r-c_hoop", "r-c_hooprow"]};
 const BW = (() => {
   const SET_IDS = ["machine","ftype","size","colors","omode","ostyle","bwidth","outline","bcolor","stitch","angle","fdir","density","layers","sspace","rlen","pullsat","pullfill","densadj","ulsat","ulfill","knock","pplan","ptravel","rpass","pstyle","blend","vjumps","hijumps","showtravel","thick","vspeed","vspm","vpause","trimmm"];
@@ -4135,7 +4138,9 @@ const BW = (() => {
     applySettings(DEFAULTS.settings); if (DEFAULTS.fabric) applyFabricColor(DEFAULTS.fabric); factory = getSettings();
     let restored = false;
     const a = ls.get("stitch.auto");
-    if (a) { try { const p = JSON.parse(a); const b = await idb.get("img").catch(() => null); await applyProject(p, b || null); setStatus("Restored where you left off. Use Start over to clear it."); restored = true; } catch (e) { ls.del("stitch.auto"); } }
+    // once: sessions saved while satin underlay was off by default move to the new default. A later choice of None is kept.
+    const move = ls.get("stitch.ulsat-auto") !== "1"; ls.set("stitch.ulsat-auto", "1");
+    if (a) { try { const p = JSON.parse(a); if (move && p.settings && p.settings.ulsat === "none") p.settings.ulsat = "auto"; const b = await idb.get("img").catch(() => null); await applyProject(p, b || null); setStatus("Restored where you left off. Use Start over to clear it."); restored = true; } catch (e) { ls.del("stitch.auto"); } }
     if (!restored) { clearTimeout(timer); convert(); }
     lastSrc = src; try { lastS = JSON.stringify(stateObj()); } catch (e) { lastS = ""; } ready = true;
   }
